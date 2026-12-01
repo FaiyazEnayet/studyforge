@@ -33,6 +33,16 @@ Algorithm
    the single best improving swap is applied, followed by a settle
    pass of local search plus re-augmentation.
 
+4. Exact small-instance oracle: `exact_oracle` enumerates every
+   feasible schedule on a precisely bounded small domain and returns
+   the true optimum, and `compare_to_exact` measures the greedy
+   plan (and the full greedy plus local search plan) against it.
+   The oracle evaluates each candidate with the same `simulate` and
+   `objective` semantics as the planner, so the gap it reports
+   measures the planner, not a different model. Domains larger than
+   the stated bound are refused, never approximated, and the gap
+   applies only to the small domain actually searched.
+
 Speed comes from delta scoring, not from changing what is optimized.
 A session added to, dropped from, or moved between topics changes
 only the involved topics' contributions, so every candidate gain is
@@ -50,7 +60,10 @@ splits a chunk.
 
 from __future__ import annotations
 
+import itertools
 import math
+import time
+from dataclasses import dataclass
 
 from .models import ExponentialModel, get_model
 
@@ -67,6 +80,17 @@ EXCHANGE_GAP_THRESHOLD = 0.01
 MAX_EXCHANGE_ROUNDS = 5
 MAX_EXCHANGE_EVALS = 5000
 MAX_SETTLE_ROUNDS = 3
+# The exact oracle searches only precisely bounded small domains.
+# MAX_EXACT_SLOTS caps the number of (topic, day) pairs that may
+# carry a session, and MAX_EXACT_SEARCH_SPACE caps the product of
+# the per-topic option counts, so the enumeration always finishes
+# quickly. A domain past either bound is refused with an error
+# naming the bound, never silently approximated.
+MAX_EXACT_SLOTS = 12
+MAX_EXACT_SEARCH_SPACE = 250_000
+# A relative gap divides by the optimal objective, which is
+# meaningless when the optimum is at (or near) zero.
+_RELATIVE_GAP_FLOOR = 1e-12
 
 
 def _resolve_model(model, topic=None):
@@ -857,6 +881,10 @@ def oracle_gap(topics, plan, horizon, session_min, rest_days,
     upper bound: solo greedy is itself heuristic, so the gap can in
     principle be negative on unusual inputs, and it is reported as
     measured. Returns (oracle, achieved, gap).
+
+    For a rigorous optimum on a small domain, see `exact_oracle`:
+    it enumerates every feasible schedule instead of planning each
+    topic alone.
     """
     achieved = objective(topics, plan, as_of=as_of, model=model)
     oracle = 0.0
@@ -866,6 +894,410 @@ def oracle_gap(topics, plan, horizon, session_min, rest_days,
                       start_day=start_day, as_of=as_of, model=model)
         oracle += objective([tp], solo, as_of=as_of, model=model)
     return oracle, achieved, oracle - achieved
+
+
+@dataclass(frozen=True)
+class ExactOracleResult:
+    """The true optimum on one small, precisely bounded domain.
+
+    `optimal_plan` is the best feasible schedule found by exact
+    enumeration, with ties broken deterministically: among plans
+    with the same objective (within 1e-12), the lexicographically
+    smallest plan wins, comparing topics in name order and each
+    topic's session days in ascending order. `feasible` says whether
+    any non-empty feasible schedule exists at all: the empty plan is
+    always feasible, so an infeasible result means no session can be
+    placed under the daily cap, rest days, and exam deadlines, and
+    the optimal objective is then the no-session baseline.
+    `search_space` is the product of the per-topic option counts,
+    the full size of the domain before branch-and-bound pruning;
+    `combinations_evaluated` counts the complete assignments the
+    search actually reached. `elapsed_seconds` is the wall-clock
+    time the enumeration took. The gap this optimum supports
+    applies only to this domain; it says nothing about larger
+    schedules.
+    """
+
+    optimal_plan: dict
+    optimal_objective: float
+    feasible: bool
+    n_topics: int
+    n_days: int
+    n_slots: int
+    search_space: int
+    combinations_evaluated: int
+    options_evaluated: int
+    elapsed_seconds: float
+
+    def to_dict(self) -> dict:
+        """A plain dict copy, for reports and JSON output."""
+        return {
+            "optimal_plan": {k: list(v)
+                             for k, v in self.optimal_plan.items()},
+            "optimal_objective": self.optimal_objective,
+            "feasible": self.feasible,
+            "n_topics": self.n_topics,
+            "n_days": self.n_days,
+            "n_slots": self.n_slots,
+            "search_space": self.search_space,
+            "combinations_evaluated": self.combinations_evaluated,
+            "options_evaluated": self.options_evaluated,
+            "elapsed_seconds": self.elapsed_seconds,
+        }
+
+
+@dataclass(frozen=True)
+class ExactComparison:
+    """A planner plan measured against the exact small oracle.
+
+    `absolute_gap` is optimal minus achieved, and `relative_gap`
+    is that gap divided by the optimal objective. When the optimal
+    objective is zero (or near zero) the relative gap is None and
+    `relative_gap_note` says why: dividing by zero would not mean
+    anything, so the absolute gap is the number to use.
+    `greedy_*` measures the pure greedy plan on the same domain,
+    while `plan` is the full greedy plus local search plan (or a
+    caller-supplied plan). `is_optimal` is True when the full
+    plan's absolute gap is at most 1e-9. `domain_note` states the
+    scope plainly: the gap was measured only on this small domain
+    and must not be read as optimality on larger schedules.
+    """
+
+    plan: dict
+    plan_objective: float
+    greedy_plan: dict
+    greedy_objective: float
+    greedy_absolute_gap: float
+    greedy_relative_gap: float | None
+    optimal_plan: dict
+    optimal_objective: float
+    absolute_gap: float
+    relative_gap: float | None
+    relative_gap_note: str
+    feasible: bool
+    is_optimal: bool
+    exact_runtime_seconds: float
+    combinations_evaluated: int
+    options_evaluated: int
+    search_space: int
+    n_topics: int
+    n_days: int
+    n_slots: int
+    domain_note: str
+
+    def to_dict(self) -> dict:
+        """A plain dict copy, for reports and JSON output."""
+        return {
+            "plan": {k: list(v) for k, v in self.plan.items()},
+            "plan_objective": self.plan_objective,
+            "greedy_plan": {k: list(v)
+                            for k, v in self.greedy_plan.items()},
+            "greedy_objective": self.greedy_objective,
+            "greedy_absolute_gap": self.greedy_absolute_gap,
+            "greedy_relative_gap": self.greedy_relative_gap,
+            "optimal_plan": {k: list(v)
+                             for k, v in self.optimal_plan.items()},
+            "optimal_objective": self.optimal_objective,
+            "absolute_gap": self.absolute_gap,
+            "relative_gap": self.relative_gap,
+            "relative_gap_note": self.relative_gap_note,
+            "feasible": self.feasible,
+            "is_optimal": self.is_optimal,
+            "exact_runtime_seconds": self.exact_runtime_seconds,
+            "combinations_evaluated": self.combinations_evaluated,
+            "options_evaluated": self.options_evaluated,
+            "search_space": self.search_space,
+            "n_topics": self.n_topics,
+            "n_days": self.n_days,
+            "n_slots": self.n_slots,
+            "domain_note": self.domain_note,
+        }
+
+
+def _relative_gap(optimal: float, gap: float):
+    """(relative gap, note) for an absolute gap against an optimum.
+
+    The relative gap divides by the optimal objective. When the
+    optimum is zero or near zero that division has no meaning, so
+    the value is None and the note says to use the absolute gap.
+    """
+    if optimal > _RELATIVE_GAP_FLOOR:
+        return gap / optimal, (
+            "relative gap is the absolute gap divided by the "
+            "optimal objective"
+        )
+    return None, (
+        "relative gap is undefined here: the optimal objective is "
+        "zero (or near zero), so dividing by it would not mean "
+        "anything; use the absolute gap"
+    )
+
+
+def _exact_candidate_days(topic, horizon, start_day, rest_days, caps,
+                          daily_cap, session_min):
+    """Days on which `topic` may hold a session, in ascending order.
+
+    A day counts only when it is inside the planning window, before
+    the topic's latest exam day, not a rest day, and its daily cap
+    fits at least one session. This is exactly the day set the
+    greedy planner considers for the same topic.
+    """
+    def cap_of(day):
+        return caps.get(day, daily_cap) if caps else daily_cap
+
+    last_day = min(horizon, topic.latest_exam_day)
+    return [d for d in range(start_day, last_day)
+            if d not in rest_days and cap_of(d) >= session_min]
+
+
+def exact_oracle(topics, horizon, daily_cap, session_min, rest_days,
+                 start_day=0, as_of=None, model=None, caps=None,
+                 max_slots=MAX_EXACT_SLOTS):
+    """The true optimum over every feasible schedule, on a small domain.
+
+    Enumerates all feasible schedules for the given topics under
+    the same constraints the planner obeys: fixed-size sessions,
+    the daily minutes cap (with per-day `caps` overrides), rest
+    days, no session on or after a topic's latest exam day, and at
+    most two sessions of one topic per day. Each candidate is
+    scored with the same `simulate` and `objective` semantics as
+    the planner (the same nonlinear recall model, the same
+    shared-topic bindings, the same as-of filtering), so the
+    optimum is directly comparable with any plan the planner
+    produces. Ties break deterministically toward the
+    lexicographically smallest plan (topics in name order, session
+    days ascending).
+
+    The search enumerates per-topic options and combines them with
+    branch and bound: a partial assignment is abandoned when its
+    contribution plus the best each remaining topic could ever
+    contribute cannot beat the best plan found so far. The bound
+    is an upper bound only, so pruning never drops a better plan.
+
+    The domain is precisely bounded: at most `max_slots`
+    (topic, day) pairs, and a search space (the product of the
+    per-topic option counts) of at most MAX_EXACT_SEARCH_SPACE.
+    A larger domain raises ValueError naming the bound and the
+    actual size instead of returning an approximation. The result
+    carries the domain size, the number of combinations actually
+    evaluated, and the runtime, so a caller can see what was
+    searched. `feasible` is False when no session can be placed
+    at all; the optimal plan is then empty and its objective is
+    the no-session baseline.
+    """
+    _validate_schedule_args(topics, horizon, daily_cap, session_min,
+                            rest_days, start_day, as_of=as_of, caps=caps)
+    if isinstance(max_slots, bool) or not isinstance(max_slots, int) \
+            or max_slots <= 0:
+        raise ValueError(
+            f"max_slots must be a positive whole number, got "
+            f"{max_slots!r}"
+        )
+    started = time.monotonic()
+    rest = set(rest_days or ())
+
+    def cap_of(day):
+        return caps.get(day, daily_cap) if caps else daily_cap
+
+    ordered = sorted(topics, key=lambda t: t.name)
+    days_by_topic = {
+        tp.name: _exact_candidate_days(tp, horizon, start_day, rest,
+                                       caps, daily_cap, session_min)
+        for tp in ordered
+    }
+    n_slots = sum(len(ds) for ds in days_by_topic.values())
+    if n_slots > max_slots:
+        raise ValueError(
+            f"exact oracle domain too large: {n_slots} (topic, day) "
+            f"slots exceeds the bound of {max_slots}; use a smaller "
+            "domain with fewer topics or days"
+        )
+    n_days = len({d for ds in days_by_topic.values() for d in ds})
+
+    cache = _ObjectiveCache()
+    # Per-topic options: every (days, contribution, minutes per day).
+    topic_options = []
+    options_evaluated = 0
+    for tp in ordered:
+        days = days_by_topic[tp.name]
+        counts = [range(min(MAX_PER_TOPIC_PER_DAY,
+                            cap_of(d) // session_min) + 1)
+                  for d in days]
+        options = []
+        for combo in itertools.product(*counts) if days else [()]:
+            plan_days = []
+            used = {}
+            for d, c in zip(days, combo):
+                if c:
+                    plan_days.extend([d] * c)
+                    used[d] = c * session_min
+            options.append((plan_days,
+                            cache.contribution(tp, plan_days, as_of,
+                                               model),
+                            used))
+            options_evaluated += 1
+        topic_options.append(options)
+    search_space = 1
+    for options in topic_options:
+        search_space *= len(options)
+    if search_space > MAX_EXACT_SEARCH_SPACE:
+        raise ValueError(
+            f"exact oracle domain too large: search space "
+            f"{search_space} (product of per-topic option counts) "
+            f"exceeds the bound of {MAX_EXACT_SEARCH_SPACE}; use a "
+            "smaller domain with fewer topics or days"
+        )
+
+    topic_max = [max(c for _, c, _ in options)
+                 for options in topic_options]
+    suffix_max = [0.0] * (len(ordered) + 1)
+    for i in range(len(ordered) - 1, -1, -1):
+        suffix_max[i] = suffix_max[i + 1] + topic_max[i]
+
+    best_value = -math.inf
+    best_plan = None
+    best_key = None
+    combinations_evaluated = 0
+
+    def plan_key(plan):
+        return tuple(tuple(sorted(plan[tp.name])) for tp in ordered)
+
+    def dfs(index, used, value, plan):
+        nonlocal best_value, best_plan, best_key, combinations_evaluated
+        if value + suffix_max[index] < best_value - 1e-12:
+            return
+        if index == len(ordered):
+            combinations_evaluated += 1
+            key = plan_key(plan)
+            if (value > best_value + 1e-12
+                    or (best_plan is not None
+                        and abs(value - best_value) <= 1e-12
+                        and key < best_key)):
+                best_value = value
+                best_plan = {k: list(v) for k, v in plan.items()}
+                best_key = key
+            return
+        tp = ordered[index]
+        for plan_days, contrib, opt_used in topic_options[index]:
+            if any(used.get(d, 0) + m > cap_of(d)
+                   for d, m in opt_used.items()):
+                continue
+            for d, m in opt_used.items():
+                used[d] = used.get(d, 0) + m
+            plan[tp.name] = plan_days
+            dfs(index + 1, used, value + contrib, plan)
+            for d, m in opt_used.items():
+                used[d] -= m
+                if used[d] <= 0:
+                    del used[d]
+            plan[tp.name] = []
+
+    dfs(0, {}, 0.0, {tp.name: [] for tp in ordered})
+    elapsed = time.monotonic() - started
+    optimal_plan = {tp.name: sorted(best_plan[tp.name])
+                    for tp in ordered}
+    # The reported optimum is recomputed through objective itself,
+    # so it uses exactly the planner's scoring, not just the cache.
+    optimal_objective = objective(topics, optimal_plan, as_of=as_of,
+                                  model=model)
+    feasible = any(optimal_plan[tp.name] for tp in ordered)
+    return ExactOracleResult(
+        optimal_plan=optimal_plan,
+        optimal_objective=optimal_objective,
+        feasible=feasible,
+        n_topics=len(ordered),
+        n_days=n_days,
+        n_slots=n_slots,
+        search_space=search_space,
+        combinations_evaluated=combinations_evaluated,
+        options_evaluated=options_evaluated,
+        elapsed_seconds=elapsed,
+    )
+
+
+def compare_to_exact(topics, horizon, daily_cap, session_min, rest_days,
+                     start_day=0, as_of=None, model=None, caps=None,
+                     max_slots=MAX_EXACT_SLOTS, plan=None):
+    """Measure a plan against the exact small oracle.
+
+    Runs the exact oracle on the given small domain and reports
+    the absolute and relative gaps between the optimum and the
+    plan under test. With no `plan` given, the plan is the full
+    planner output (`build_plan`: greedy plus local search), and
+    the pure greedy plan is reported alongside it so both stages
+    are measured on the same domain. A caller-supplied plan is
+    measured as given.
+
+    All three plans (full, greedy, optimal) are scored with the
+    same `objective` semantics and the same effective as-of day:
+    when `as_of` is not given, planning starts at `start_day`,
+    so only exams after that day count, matching `build_plan`.
+    The returned `domain_note` states the scope: the gap was
+    measured only on this small domain and must not be read as
+    optimality on larger schedules.
+    """
+    effective_as_of = start_day if as_of is None else as_of
+    oracle = exact_oracle(topics, horizon, daily_cap, session_min,
+                          rest_days, start_day=start_day,
+                          as_of=effective_as_of, model=model, caps=caps,
+                          max_slots=max_slots)
+    if plan is None:
+        plan, _ = build_plan(topics, horizon, daily_cap, session_min,
+                             rest_days, start_day=start_day,
+                             as_of=effective_as_of, model=model,
+                             caps=caps)
+        greedy_plan = greedy(topics, horizon, daily_cap, session_min,
+                             rest_days, start_day=start_day,
+                             as_of=effective_as_of, model=model,
+                             caps=caps)
+    else:
+        greedy_plan = greedy(topics, horizon, daily_cap, session_min,
+                             rest_days, start_day=start_day,
+                             as_of=effective_as_of, model=model,
+                             caps=caps)
+    plan = {tp.name: sorted(plan.get(tp.name, [])) for tp in topics}
+    greedy_plan = {tp.name: sorted(greedy_plan.get(tp.name, []))
+                   for tp in topics}
+    plan_objective = objective(topics, plan, as_of=effective_as_of,
+                               model=model)
+    greedy_objective = objective(topics, greedy_plan,
+                                 as_of=effective_as_of, model=model)
+    optimal = oracle.optimal_objective
+    absolute_gap = optimal - plan_objective
+    greedy_absolute_gap = optimal - greedy_objective
+    relative_gap, note = _relative_gap(optimal, absolute_gap)
+    greedy_relative_gap, _ = _relative_gap(optimal,
+                                           greedy_absolute_gap)
+    domain_note = (
+        "This gap was measured only on the small domain searched "
+        f"here ({oracle.n_topics} topics, {oracle.n_days} days, "
+        f"{oracle.n_slots} (topic, day) slots, search space "
+        f"{oracle.search_space}); it does not show the planner is "
+        "optimal on larger schedules."
+    )
+    return ExactComparison(
+        plan=plan,
+        plan_objective=plan_objective,
+        greedy_plan=greedy_plan,
+        greedy_objective=greedy_objective,
+        greedy_absolute_gap=greedy_absolute_gap,
+        greedy_relative_gap=greedy_relative_gap,
+        optimal_plan=oracle.optimal_plan,
+        optimal_objective=optimal,
+        absolute_gap=absolute_gap,
+        relative_gap=relative_gap,
+        relative_gap_note=note,
+        feasible=oracle.feasible,
+        is_optimal=absolute_gap <= 1e-9,
+        exact_runtime_seconds=oracle.elapsed_seconds,
+        combinations_evaluated=oracle.combinations_evaluated,
+        options_evaluated=oracle.options_evaluated,
+        search_space=oracle.search_space,
+        n_topics=oracle.n_topics,
+        n_days=oracle.n_days,
+        n_slots=oracle.n_slots,
+        domain_note=domain_note,
+    )
 
 
 def greedy(
