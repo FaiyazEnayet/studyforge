@@ -233,3 +233,72 @@ Pinned by: `tests/test_stage3_studyforge_7.py`
 (`test_example_plan_regenerates_deterministically`) and
 `tests/test_dashboard.py` (dashboard objective against the same
 figure).
+
+## 13. Guarded initialization (new in A03)
+
+`plan` rebuilds state from scratch, so rerunning it on a state file
+that already holds logged observations would wipe the history.
+`cmd_plan` refuses when the state file exists and holds any history
+entries, unless `--reset` is passed (`cli.cmd_plan`,
+`src/studyforge/cli.py:190`). A state with no history rebuilds
+freely, which is how a model flag re-tags a fresh plan.
+
+Pinned by: `tests/test_stage3_studyforge_a03.py`
+(`test_plan_refuses_to_wipe_history_without_reset`,
+`test_plan_twice_without_history_still_works`).
+
+## 14. Append-only observations (new in A03)
+
+Every logged observation carries a stable identity: an immutable
+event ID, the date the session happened, and the time it was
+recorded (`cli.cmd_log`, `src/studyforge/cli.py:230`). Event IDs are
+unique across the history and validated on load
+(`state.validate_state`, `src/studyforge/state.py:388`). A log
+command that exactly repeats an observation already recorded is
+refused before anything is applied, so the minutes are never counted
+twice; the comparison uses the command's own inputs, because the
+derived activity kind depends on the state at log time and cannot
+identify the command. Every planned session carries a stable session
+ID derived from its own content and a status: pending, completed,
+skipped, or superseded (`state.session_id`,
+`src/studyforge/state.py:38`; `state.PLAN_SESSION_STATUSES`,
+`state.py:30`). Logging a session marks its planned session
+completed with the planned minutes against the logged minutes
+(`cli._reconcile_log`, `src/studyforge/cli.py:141`). Replanning
+keeps every past session and every observation: a past session
+nobody logged becomes skipped, a future session the new plan drops
+becomes superseded, each with a reason code, and a completed
+session is never rewritten (`cli._store_plan`,
+`src/studyforge/cli.py:91`).
+
+Pinned by: `tests/test_stage3_studyforge_a03.py`
+(`test_log_assigns_stable_event_identity`,
+`test_duplicate_log_refused`,
+`test_duplicate_log_with_explicit_activity`,
+`test_log_reconciles_planned_session`,
+`test_replan_preserves_observations_and_past_sessions`,
+`test_store_plan_marks_dropped_future_sessions_superseded`,
+`test_store_plan_marks_passed_sessions_skipped`,
+`test_session_ids_stable_across_replan`,
+`test_duplicate_event_ids_rejected`,
+`test_unknown_session_status_rejected`).
+
+## 15. Atomic writes and history replay (new in A03)
+
+Saving writes the new state to a temporary file in the same
+directory and moves it over the target, so an interrupted write
+leaves the previous valid file in place (`state.save_state`,
+`src/studyforge/state.py:809`). The previous file is still copied
+to `<path>.bak` first (see invariant 7). Rebuilding each topic's
+memory state from its logged events reproduces the stored state: the
+same update rule `log` uses, then the same stability refit
+(`state.replay_history`, `src/studyforge/state.py:953`). Entries
+that name a topic by display name (migrated legacy states) cannot
+be attributed to one topic and are skipped, so replay of such a
+state covers only its ID-keyed events.
+
+Pinned by: `tests/test_stage3_studyforge_a03.py`
+(`test_save_state_atomic_on_interrupted_write`,
+`test_save_state_leaves_no_temp_files`,
+`test_replay_reproduces_memory_state`,
+`test_old_state_without_event_fields_still_loads`).

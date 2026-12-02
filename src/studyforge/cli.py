@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import argparse
 import csv
+import os
 import sys
-from datetime import datetime, timedelta
+import uuid
+from datetime import datetime, timedelta, timezone
 
 from . import state as st
 from .activities import (
@@ -86,11 +88,83 @@ def _exams_of(state: dict, topic_id: str) -> list[str]:
             if any(b["id"] == topic_id for b in ex["topics"])]
 
 
-def _store_plan(state: dict, sched: dict[int, list[tuple[str, int]]]) -> None:
-    state["plan"] = {
-        str(d): [{"topic": n, "minutes": m} for n, m in sessions]
-        for d, sessions in sorted(sched.items())
-    }
+def _store_plan(state: dict, sched: dict[int, list[tuple[str, int]]],
+                today: int = 0,
+                previous: dict | None = None) -> None:
+    """Store `sched` as the state's plan, keeping every past session.
+
+    Every session carries a stable session ID and a status. Sessions
+    in the new schedule keep the record they already had, so a
+    completed session stays completed with its actual minutes.
+    Sessions the new schedule drops are kept, not deleted: a past
+    session nobody logged becomes skipped, a future session becomes
+    superseded, each with a reason code. Without a previous plan
+    every session starts pending.
+    """
+    old_by_id: dict[str, tuple[int, dict]] = {}
+    if previous:
+        for d, sessions in previous.items():
+            for s in sessions:
+                sid = s.get("session_id") or st.session_id(
+                    int(d), s["topic"], s["minutes"])
+                old_by_id[sid] = (int(d), s)
+    plan: dict[str, list[dict]] = {}
+    for d, sessions in sorted(sched.items()):
+        entries = []
+        for name, minutes in sessions:
+            sid = st.session_id(d, name, minutes)
+            if sid in old_by_id and old_by_id[sid][0] == d:
+                entries.append(dict(old_by_id[sid][1]))
+            else:
+                entries.append({"topic": name, "minutes": minutes,
+                                "session_id": sid, "status": "pending"})
+        plan[str(d)] = entries
+    kept = {s["session_id"] for entries in plan.values() for s in entries}
+    for sid, (d, s) in old_by_id.items():
+        if sid in kept:
+            continue
+        carried = dict(s)
+        carried.setdefault("session_id", sid)
+        if carried.get("status", "pending") == "pending":
+            if d < today:
+                carried["status"] = "skipped"
+                carried["reason"] = st.SESSION_REASON_DAY_PASSED
+            else:
+                carried["status"] = "superseded"
+                carried["reason"] = st.SESSION_REASON_REPLANNED
+        plan.setdefault(str(d), []).append(carried)
+    for entries in plan.values():
+        entries.sort(key=lambda s: (s["topic"], s["minutes"]))
+    state["plan"] = plan
+
+
+def _reconcile_log(state: dict, day: int, tid: str,
+                   minutes: int) -> tuple[str, int] | None:
+    """Mark the planned session for (day, tid) completed.
+
+    The log is the ground truth of what happened, so a session the
+    plan still lists as pending (or one a replan already marked
+    skipped) becomes completed with the logged minutes as the actual
+    minutes. A superseded session is never revived: it was replaced
+    by a replan. Returns (session_id, planned_minutes) for the
+    session reconciled, or None when the day held no planned session
+    for the topic (an ad-hoc session outside the plan).
+    """
+    sessions = state.get("plan", {}).get(str(day), [])
+    candidates = [s for s in sessions
+                  if s.get("topic") == tid
+                  and s.get("status", "pending") in ("pending", "skipped")]
+    if not candidates:
+        return None
+    exact = [s for s in candidates if s.get("minutes") == minutes]
+    target = exact[0] if exact else candidates[0]
+    target["status"] = "completed"
+    target["actual_minutes"] = minutes
+    target.pop("reason", None)
+    sid = target.get("session_id") or st.session_id(
+        day, tid, target["minutes"])
+    target["session_id"] = sid
+    return sid, target["minutes"]
 
 
 def _print_schedule(state: dict, sched: dict[int, list[tuple[str, int]]],
@@ -115,6 +189,22 @@ def _objective_of(state: dict, plan_days: dict[str, list[int]]) -> float:
 
 def cmd_plan(args: argparse.Namespace) -> None:
     cfg = st.load_config(args.exams)
+    # Guarded initialization: rebuilding from scratch wipes the
+    # history, so a state file that already holds logged observations
+    # is refused unless the rebuild is explicit. A state with no
+    # history rebuilds freely, which is how a model flag re-tags a
+    # fresh plan.
+    if os.path.exists(args.state) and not args.reset:
+        existing = st.load_state(args.state)
+        n = len(existing.get("history", []))
+        if n:
+            raise SystemExit(
+                f"state file at {args.state} already holds {n} logged "
+                f"observation{'s' if n != 1 else ''}; `plan` would wipe "
+                "them. Pass --reset to rebuild from scratch, or use "
+                "`replan` to rebuild the plan from today while keeping "
+                "your history."
+            )
     state = st.new_state(cfg)
     model = get_model(args.model)
     topics = _plan_topics(state, model=model)
@@ -171,6 +261,34 @@ def cmd_log(args: argparse.Namespace) -> None:
         assistance=args.assistance,
         feedback=args.feedback,
     )
+    # A log command that exactly repeats an observation already
+    # recorded is refused instead of counting the minutes twice.
+    # The check runs before anything is applied, so a refused log
+    # leaves the state exactly as it was. The comparison uses the
+    # command's own inputs, not the derived activity kind: the kind
+    # depends on the state at log time (a first log derives "learn",
+    # the same command rerun derives "retrieval"), so it cannot
+    # identify the command. An explicit --activity flag is part of
+    # the command and is compared when one was given. A genuinely
+    # repeated session on the same day is indistinguishable from a
+    # double-invoked command, so log the two as one session with
+    # the combined minutes.
+    for h in state["history"]:
+        if (h.get("day") == today and h.get("topic") == tid
+                and h.get("minutes") == args.minutes
+                and h.get("recall") == args.recall
+                and h.get("item") == args.item
+                and h.get("assistance") == args.assistance
+                and h.get("feedback") == args.feedback
+                and (args.activity is None
+                     or h.get("activity") == args.activity)):
+            raise SystemExit(
+                f"an identical session for {t['name']} on day {today} "
+                f"({args.minutes} min) is already logged; refusing to "
+                "log it again so the minutes are not counted twice. "
+                "If two sessions really happened, log them as one "
+                "session with the combined minutes."
+            )
     result = apply_activity(ts, activity)
     t["S"] = ts.S
     t["last_review"] = ts.last_review
@@ -190,12 +308,24 @@ def cmd_log(args: argparse.Namespace) -> None:
         interval = today - prev_event_day
     else:
         interval = None if prev_last is None else today - prev_last
-    state["history"].append(
-        {"day": today, "topic": tid, "minutes": args.minutes,
-         "interval": interval, "recall": args.recall,
-         "activity": kind, "item": args.item,
-         "assistance": args.assistance, "feedback": args.feedback}
-    )
+    # Every observation carries a stable identity: an immutable event
+    # ID, the date the session happened, and the time it was
+    # recorded. Logging also reconciles the plan: the planned session
+    # for this day and topic is marked completed with the planned
+    # minutes against the logged minutes.
+    entry = {
+        "event_id": uuid.uuid4().hex,
+        "event_at": _date_of(state, today),
+        "recorded_at": datetime.now(timezone.utc).isoformat(),
+        "day": today, "topic": tid, "minutes": args.minutes,
+        "interval": interval, "recall": args.recall,
+        "activity": kind, "item": args.item,
+        "assistance": args.assistance, "feedback": args.feedback,
+    }
+    reconciled = _reconcile_log(state, today, tid, args.minutes)
+    if reconciled is not None:
+        entry["session_id"], entry["planned_minutes"] = reconciled
+    state["history"].append(entry)
     # Refit this topic's personal stability from its logged history.
     pairs = [(h.get("interval"), h.get("recall")) for h in state["history"]
              if h["topic"] == tid]
@@ -279,14 +409,15 @@ def cmd_replan(args: argparse.Namespace) -> None:
     state = st.load_state(args.state)
     today = args.today if args.today is not None else st.day0_today(state)
     cfg = state["config"]
+    old_plan = state.get("plan", {})
     old_sched = {
         int(d): [(s["topic"], s["minutes"]) for s in sessions]
-        for d, sessions in state.get("plan", {}).items()
+        for d, sessions in old_plan.items()
     }
     model = get_model(args.model) if args.model else None
     plan, obj, horizon = _rebuild(state, today, args.seed, model=model)
     sched = to_schedule(plan, cfg["session_minutes"])
-    _store_plan(state, sched)
+    _store_plan(state, sched, today=today, previous=old_plan)
     if model is not None:
         state["model_version"] = model.version
     st.save_state(state, args.state)
@@ -430,6 +561,9 @@ def build_parser() -> argparse.ArgumentParser:
     pp = sub.add_parser("plan", help="build a study plan from an exams file")
     pp.add_argument("--exams", required=True, help="path to exams YAML")
     pp.add_argument("--seed", type=int, default=0)
+    pp.add_argument("--reset", action="store_true",
+                    help="rebuild from scratch even if the state file "
+                         "already holds logged observations")
     pp.add_argument("--model", choices=list_models(), default=DEFAULT_MODEL,
                     help="memory model for planning (default: exponential)")
     pp.set_defaults(func=cmd_plan)

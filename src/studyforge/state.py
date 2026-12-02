@@ -7,7 +7,9 @@ import math
 import os
 import re
 import shutil
-from datetime import date, datetime
+import tempfile
+import uuid
+from datetime import date, datetime, timezone
 
 import yaml
 
@@ -19,6 +21,30 @@ DEFAULT_STATE = "studyforge_state.json"
 # topics keyed by display name with the exam, deadline and weight
 # stored on the topic itself. load_state migrates version 0 in memory.
 SCHEMA_VERSION = 1
+
+# Planned-session statuses (A03). A session starts pending; logging
+# the session marks it completed; a replan marks a past session
+# nobody logged skipped and a future session the new plan drops
+# superseded. A completed session is never rewritten by a replan:
+# the observation happened.
+PLAN_SESSION_STATUSES = ("pending", "completed", "skipped", "superseded")
+
+# Reason codes recorded when a session leaves pending without being
+# completed: its day passed with no log, or a replan dropped it.
+SESSION_REASON_DAY_PASSED = "day-passed"
+SESSION_REASON_REPLANNED = "replanned"
+
+
+def session_id(day: int, topic: str, minutes: int) -> str:
+    """Stable ID for one planned session.
+
+    Derived from the session's own content, so the same session keeps
+    the same ID across replans and rebuilds, and a stored session
+    from before IDs existed gets the ID its content implies. A
+    schedule holds at most one session per topic per day, so the ID
+    is unique within a plan.
+    """
+    return f"session-{day}-{topic}-{minutes}"
 
 
 def _as_int(value, label: str) -> int:
@@ -527,6 +553,7 @@ def validate_state(state: dict) -> dict:
             f"history in state must be a list, got {type(history).__name__}"
         )
     last_day_by_topic: dict[str, int] = {}
+    seen_event_ids: set[str] = set()
     for i, h in enumerate(history):
         if not isinstance(h, dict):
             raise ValueError(
@@ -599,11 +626,113 @@ def validate_state(state: dict) -> dict:
                     f"history entry {i} in state has {flag} "
                     f"{flag_v!r}; use true or false"
                 )
+        # Observation identity (A03): optional on old entries, and
+        # validated when present. An event ID names one observation
+        # and is never reused; the session date and the recording
+        # time stamp when it happened and when it was logged.
+        event_id = h.get("event_id")
+        if event_id is not None:
+            if not isinstance(event_id, str) or not event_id:
+                raise ValueError(
+                    f"history entry {i} in state has event_id "
+                    f"{event_id!r}; use a non-empty string"
+                )
+            if event_id in seen_event_ids:
+                raise ValueError(
+                    f"history entries share event_id {event_id!r}; "
+                    "every logged observation needs its own ID"
+                )
+            seen_event_ids.add(event_id)
+        event_at = h.get("event_at")
+        if event_at is not None:
+            try:
+                datetime.strptime(event_at, "%Y-%m-%d")
+            except (ValueError, TypeError):
+                raise ValueError(
+                    f"history entry {i} in state has event_at "
+                    f"{event_at!r}; use a date like YYYY-MM-DD"
+                )
+        recorded_at = h.get("recorded_at")
+        if recorded_at is not None:
+            if not isinstance(recorded_at, str):
+                raise ValueError(
+                    f"history entry {i} in state has recorded_at "
+                    f"{recorded_at!r}; use an ISO timestamp string"
+                )
+            try:
+                datetime.fromisoformat(recorded_at)
+            except ValueError:
+                raise ValueError(
+                    f"history entry {i} in state has recorded_at "
+                    f"{recorded_at!r}; use an ISO timestamp"
+                )
+        entry_session = h.get("session_id")
+        if entry_session is not None and (
+                not isinstance(entry_session, str) or not entry_session):
+            raise ValueError(
+                f"history entry {i} in state has session_id "
+                f"{entry_session!r}; use a non-empty string"
+            )
+        planned = h.get("planned_minutes")
+        if planned is not None:
+            planned_num = _as_int(
+                planned,
+                f"planned_minutes for history entry {i} in state")
+            if planned_num < 0:
+                raise ValueError(
+                    f"history entry {i} in state has planned_minutes "
+                    f"{planned_num}; planned minutes must be 0 or later"
+                )
     plan = state.get("plan", {})
     if not isinstance(plan, dict):
         raise ValueError(
             f"plan in state must be an object, got {type(plan).__name__}"
         )
+    for pday, sessions in plan.items():
+        if not isinstance(sessions, list):
+            raise ValueError(
+                f"plan for day {pday!r} in state must be a list of "
+                "sessions"
+            )
+        for j, s in enumerate(sessions):
+            if not isinstance(s, dict):
+                raise ValueError(
+                    f"plan session {j} on day {pday!r} in state must "
+                    f"be an object, got {s!r}"
+                )
+            sid = s.get("session_id")
+            if sid is not None and (
+                    not isinstance(sid, str) or not sid):
+                raise ValueError(
+                    f"plan session {j} on day {pday!r} in state has "
+                    f"session_id {sid!r}; use a non-empty string"
+                )
+            status = s.get("status")
+            if status is not None and status not in PLAN_SESSION_STATUSES:
+                raise ValueError(
+                    f"plan session {j} on day {pday!r} in state has "
+                    f"status {status!r}; choose one of "
+                    f"{list(PLAN_SESSION_STATUSES)}"
+                )
+            reason = s.get("reason")
+            if reason is not None and (
+                    not isinstance(reason, str) or not reason):
+                raise ValueError(
+                    f"plan session {j} on day {pday!r} in state has "
+                    f"reason {reason!r}; use a non-empty string"
+                )
+            actual = s.get("actual_minutes")
+            if actual is not None:
+                actual_num = _as_int(
+                    actual,
+                    f"actual_minutes for plan session {j} on day "
+                    f"{pday!r} in state")
+                if actual_num < 0:
+                    raise ValueError(
+                        f"plan session {j} on day {pday!r} in state "
+                        f"has actual_minutes {actual_num}; logged "
+                        "minutes must be 0 or later"
+                    )
     return state
 
 
@@ -687,12 +816,34 @@ def save_state(state: dict, path: str = DEFAULT_STATE) -> None:
     creates no backup. The backup is a byte copy of the previous
     file, so it round-trips through load_state exactly as the file
     it came from did.
+
+    The write itself is atomic: the new state goes to a temporary
+    file in the same directory and is then moved over the target, so
+    an interrupted write leaves the previous valid file in place
+    instead of a half-written one. The temporary file takes the
+    target's permissions when one exists.
     """
     state["schema_version"] = SCHEMA_VERSION
     if os.path.exists(path):
         shutil.copyfile(path, path + ".bak")
-    with open(path, "w") as f:
-        json.dump(state, f, indent=1)
+    directory = os.path.dirname(os.path.abspath(path))
+    try:
+        mode = os.stat(path).st_mode
+    except OSError:
+        mode = 0o644
+    fd, tmp = tempfile.mkstemp(dir=directory,
+                               prefix=".studyforge-state-", suffix=".tmp")
+    try:
+        os.chmod(tmp, mode)
+        with os.fdopen(fd, "w") as f:
+            json.dump(state, f, indent=1)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def load_state(path: str = DEFAULT_STATE) -> dict:
@@ -795,5 +946,65 @@ def readiness(state: dict, today: int) -> dict[str, dict]:
             "readiness": None if unavailable else (num / den if den else 0.0),
             "days_left": ex["day"] - today,
             "topics": len(ex["topics"]),
+        }
+    return out
+
+
+def replay_history(state: dict) -> dict[str, dict]:
+    """Rebuild each topic's memory state from its logged history.
+
+    For every topic, the ID-keyed history entries replay in day order
+    through the same update rule `log` uses (one Activity per entry,
+    then a stability refit over the entries' interval/recall pairs),
+    so the rebuilt (S, last_review, S_source) is the stored state
+    when the history is complete. Entries that name a topic by
+    display name (migrated legacy states) cannot be attributed to
+    one topic and are skipped, so replay of such a state covers only
+    its ID-keyed events. Entries that cannot form an activity (a
+    non-positive session length, an unknown kind) are skipped too.
+    The input state is never mutated.
+    """
+    from .activities import Activity, apply_activity
+    from .memory import TopicState, fit_stability
+
+    out: dict[str, dict] = {}
+    for tid, t in state.get("topics", {}).items():
+        entries = [h for h in state.get("history", [])
+                   if h.get("topic") == tid]
+        ts = TopicState(name=t["name"], difficulty=t["difficulty"])
+        for h in entries:
+            kind = h.get("activity")
+            if kind is None:
+                # Pre-A07 entries carry no kind: derive it the way
+                # `log` did, from the outcome and the state so far.
+                kind = ("retrieval" if h.get("recall") is not None
+                        or ts.last_review is not None else "learn")
+            minutes = h.get("minutes")
+            if (not isinstance(minutes, int) or isinstance(minutes, bool)
+                    or minutes <= 0):
+                continue
+            try:
+                activity = Activity(
+                    kind=kind,
+                    day=int(h["day"]),
+                    minutes=minutes,
+                    correctness=h.get("recall"),
+                    item=h.get("item"),
+                    assistance=bool(h.get("assistance", False)),
+                    feedback=bool(h.get("feedback", False)),
+                )
+            except ValueError:
+                continue
+            apply_activity(ts, activity)
+        pairs = [(h.get("interval"), h.get("recall")) for h in entries]
+        S_fit = fit_stability(pairs)
+        S_source = "default"
+        if S_fit is not None:
+            ts.S = S_fit
+            S_source = "fitted"
+        out[tid] = {
+            "S": ts.S,
+            "last_review": ts.last_review,
+            "S_source": S_source,
         }
     return out
