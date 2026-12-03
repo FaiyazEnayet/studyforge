@@ -16,6 +16,7 @@ from .activities import (
     Activity,
     apply_activity,
 )
+from .explain import explain_plan, explanation_to_json
 from .memory import TopicState, fit_stability, initial_stability
 from .models import DEFAULT_MODEL, get_model, get_model_by_version, list_models
 from .planner import PlanTopic, build_plan, to_schedule
@@ -516,6 +517,81 @@ def cmd_what_if(args: argparse.Namespace) -> None:
         print("No change: the extra time buys nothing at the margin.")
 
 
+def cmd_explain(args: argparse.Namespace) -> None:
+    state = st.load_state(args.state)
+    today = args.today if args.today is not None else st.day0_today(state)
+    cfg = state["config"]
+    model = get_model_by_version(_model_version(state))
+    topics = _plan_topics(state, model=model)
+    horizon = max(t.latest_exam_day for t in topics)
+    rest = set(cfg["rest_days"])
+    # The live plan: sessions still pending or completed. Dropped
+    # sessions the replan already marked skipped or superseded are
+    # history, not the plan being explained.
+    plan_days: dict[str, list[int]] = {}
+    for d, sessions in state.get("plan", {}).items():
+        for s in sessions:
+            if s.get("status", "pending") in ("pending", "completed"):
+                plan_days.setdefault(s["topic"], []).append(int(d))
+    if not plan_days:
+        print("No stored plan to explain yet; run `plan` first.")
+        raise SystemExit(1)
+    ex = explain_plan(
+        topics, plan_days, horizon, cfg["daily_budget_minutes"],
+        cfg["session_minutes"], rest, start_day=today, as_of=today,
+        model=model, perturbations=not args.no_perturb)
+    print(f"Explanation for the stored plan "
+          f"({ex['n_sessions']} sessions, "
+          f"objective {ex['objective']:.3f}):")
+    print(f"Model: {ex['model']}")
+    print("Per-topic contributions to the objective:")
+    for t in ex["contributions"]["by_topic"]:
+        print(f"  {t['topic']}: {t['total']:.3f}")
+    print("Per-exam contributions to the objective:")
+    for e in ex["contributions"]["by_exam"]:
+        print(f"  {e['exam']}: {e['total']:.3f}")
+    rec = ex["contributions"]["reconciliation"]
+    print(f"Reconciliation error: {rec['error']:.2e} "
+          f"({'reconciles' if rec['reconciles'] else 'DOES NOT reconcile'})")
+    binding = [d for d in ex["binding"]["deadlines"] if d["binding"]]
+    if binding:
+        print("Binding deadlines (a session sits on the last day "
+              "before the exam):")
+        for d in binding:
+            print(f"  {d['topic']} / {d['exam']} (day {d['exam_day']})")
+    if ex["binding"]["full_days"]:
+        days = ", ".join(str(d["day"])
+                         for d in ex["binding"]["full_days"])
+        print(f"Full days (daily cap reached): {days}")
+    last = ex["marginal"]["last_accepted_session"]
+    if last is not None:
+        print(f"Last accepted session: {last['topic']} day {last['day']}, "
+              f"dropping it costs {last['drop_loss']:.3f}")
+    first = ex["marginal"]["first_rejected_session"]
+    if first is not None:
+        print(f"First rejected session: {first['topic']} day {first['day']}, "
+              f"adding it gains {first['gain']:.3f}. {first['reason']}")
+    alt = ex["marginal"]["displaced_alternative"]
+    if alt is not None:
+        print(f"Displaced alternative: {alt['candidate']['topic']} day "
+              f"{alt['candidate']['day']} by displacing "
+              f"{alt['displaced_session']['topic']} day "
+              f"{alt['displaced_session']['day']}, net value "
+              f"{alt['net_value']:+.3f}")
+    largest = ex["value_of_information"]["largest"]
+    if largest is not None:
+        print(f"Value of information: the schedule matters most for "
+              f"{largest['parameter']} "
+              f"({largest['max_adaptation_value']:+.3f} at "
+              f"{largest['best_direction']})")
+    for note in ex["notes"]:
+        print(f"Note: {note}")
+    if args.out:
+        with open(args.out, "w") as f:
+            f.write(explanation_to_json(ex))
+        print(f"Wrote explanation JSON to {args.out}")
+
+
 def cmd_export(args: argparse.Namespace) -> None:
     state = st.load_state(args.state)
     cfg = state["config"]
@@ -613,6 +689,19 @@ def build_parser() -> argparse.ArgumentParser:
                     help="memory model for planning (default: the "
                          "model stored on the state)")
     pw.set_defaults(func=cmd_what_if)
+
+    pe = sub.add_parser("explain", help="explain the stored plan: "
+                                          "contributions, binding "
+                                          "deadlines, marginal value, "
+                                          "sensitivity and value of "
+                                          "information")
+    pe.add_argument("--today", type=int, default=None)
+    pe.add_argument("--out", default=None,
+                    help="write the deterministic explanation JSON here")
+    pe.add_argument("--no-perturb", action="store_true",
+                    help="skip the perturbation and value-of-information "
+                         "sections")
+    pe.set_defaults(func=cmd_explain)
 
     pe = sub.add_parser("export", help="export the plan to CSV or Markdown")
     pe.add_argument("--format", choices=["csv", "md"], required=True)
