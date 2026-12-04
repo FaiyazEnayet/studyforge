@@ -302,3 +302,55 @@ Pinned by: `tests/test_stage3_studyforge_a03.py`
 `test_save_state_leaves_no_temp_files`,
 `test_replay_reproduces_memory_state`,
 `test_old_state_without_event_fields_still_loads`).
+
+## 16. Exam utility: normalized weights, exam priority, fairness (new in A08)
+
+The objective used to sum raw weight times recall per binding, so an
+exam whose topic weights happened to sum to 5 implicitly dominated
+one whose weights summed to 1, independent of any stated exam
+importance. The utility policy (`utility.UtilityPolicy`,
+`src/studyforge/utility.py`) separates the two: per-exam normalized
+topic weights `q_{e,t} = w_{e,t} / sum_t w_{e,t}` and exam priority
+`p_e`, with the normalized objective `J = sum_e p_e sum_t q_{e,t}
+R_{e,t}`. Rescaling every weight inside one exam leaves the
+normalized weights, and therefore the normalized plan, unchanged;
+declaring a higher priority for an exam moves sessions toward it.
+
+The default policy is `legacy`: the old raw sum, exactly. A config
+with no `utility` block and no per-exam `priority` normalizes at load
+time to the legacy policy with every priority 1.0 (`state.validate_config`,
+`src/studyforge/state.py`), so older configs, states, and pinned
+figures are unchanged; this is the versioned compatibility migration,
+and nothing is reinterpreted until the user opts in with a `utility`
+block or a `--policy` flag. A fairness floor (a readiness level in
+[0, 1]) needs a normalized or min-readiness policy and is rejected
+under legacy. Per-exam readiness is the normalized recall
+`sum_t q_{e,t} R_{e,t}` (`planner.exam_readiness`).
+
+Under the `min_readiness` policy the plan is judged by its weakest
+exam (the minimum normalized readiness); the search maximizes the
+normalized weighted sum and a final lift pass (`planner._lift_weakest_exam`)
+then raises the weakest exam first, weakest then next weakest, until
+the floor is met or no single session move improves the minimum
+readiness any further. The lift only ever accepts a move that raises
+the minimum readiness across all exams, so it can never make the
+weakest exam worse to help another; when no move helps, the shortfall
+is reported (`floor_met: False`) instead of silently leaving the weak
+exam at zero. The lift respects the daily cap (with per-day overrides),
+rest days, exam deadlines, and the per-topic-per-day cap, and it is
+deterministic: ties keep the earliest candidate in topic name then
+day order. `planner.compare_policies` builds one plan per policy on
+the same instance and reports per-exam readiness and Pareto dominance
+(a plan dominates another when its readiness is at least as high on
+every exam and strictly higher on at least one). Lexicographic
+fairness is exposed as the sorted readiness vector in
+`planner.policy_report` and the weakest-first lift order; a full
+lexicographic optimization is not implemented.
+
+Pinned by: `tests/test_stage3_studyforge_08.py`
+(`test_stage3_studyforge_08_within_exam_rescaling_keeps_allocation`,
+`test_stage3_studyforge_08_declared_priority_changes_allocation`,
+`test_stage3_studyforge_08_fairness_floor_lifts_weak_exam`,
+`test_stage3_studyforge_08_min_readiness_policy_reports_min`,
+`test_stage3_studyforge_08_compare_policies_reports_pareto`,
+`test_stage3_studyforge_08_deterministic_ties`).

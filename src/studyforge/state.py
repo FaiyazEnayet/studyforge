@@ -13,6 +13,8 @@ from datetime import date, datetime, timezone
 
 import yaml
 
+from .utility import validate_utility_block
+
 DEFAULT_STATE = "studyforge_state.json"
 
 # Persisted-state schema versions. Version 1 is the current format:
@@ -92,6 +94,15 @@ def validate_config(config: dict) -> dict:
     topic names, difficulty outside 1 to 5, nonfinite or non-positive
     weights, and zero or negative session lengths or daily caps. Every
     rejection names the bad value and what to fix.
+
+    Each exam may also declare a ``priority`` (a positive number,
+    default 1): how much the exam itself matters, kept separate
+    from the topic weights inside it. The top-level ``utility``
+    block may select the exam-utility policy (``legacy``,
+    ``normalized``, ``min_readiness``) and a fairness floor. A
+    config without them normalizes to the legacy policy with no
+    floor, so older configs migrate unchanged and keep exactly
+    the old scoring.
     """
     if not isinstance(config, dict):
         raise ValueError(
@@ -125,6 +136,7 @@ def validate_config(config: dict) -> dict:
         )
     seen_exams: set[str] = set()
     seen_ids: dict[str, str] = {}
+    normalized_exams = []
     for ex in exams:
         if not isinstance(ex, dict):
             raise ValueError(
@@ -148,6 +160,13 @@ def validate_config(config: dict) -> dict:
             raise ValueError(
                 f"day for exam {name!r} must be 0 or later, got {day}; "
                 "exam days count forward from today (day 0)"
+            )
+        priority = _as_finite_number(
+            ex.get("priority", 1.0), f"priority for exam {name!r}")
+        if priority <= 0:
+            raise ValueError(
+                f"priority for exam {name!r} must be greater than 0, "
+                f"got {priority}; give the exam a positive priority"
             )
         topics = ex.get("topics")
         if not isinstance(topics, list) or not topics:
@@ -200,11 +219,19 @@ def validate_config(config: dict) -> dict:
                     f"be greater than 0, got {w}; give the topic a "
                     "positive weight"
                 )
+        normalized_exams.append({
+            "name": name,
+            "day": day,
+            "priority": priority,
+            "topics": topics,
+        })
+    utility = validate_utility_block(config.get("utility"))
     return {
         "daily_budget_minutes": daily_cap,
         "session_minutes": session_minutes,
         "rest_days": sorted(set(rest)),
-        "exams": exams,
+        "exams": normalized_exams,
+        "utility": utility,
     }
 
 
@@ -281,13 +308,15 @@ def load_config(path: str) -> dict:
                 }
             )
         exams.append(
-            {"name": str(name), "day": ex["day"], "topics": topics}
+            {"name": str(name), "day": ex["day"],
+             "priority": ex.get("priority", 1.0), "topics": topics}
         )
     return validate_config({
         "daily_budget_minutes": cfg.get("daily_budget_minutes", 120),
         "session_minutes": cfg.get("session_minutes", 25),
         "rest_days": cfg.get("rest_days", []),
         "exams": exams,
+        "utility": cfg.get("utility", {}),
     })
 
 
@@ -336,7 +365,9 @@ def new_state(config: dict) -> dict:
                     "last_review": None,
                 }
             bindings.append({"id": tid, "weight": t["weight"]})
-        exams.append({"name": ex["name"], "day": ex["day"], "topics": bindings})
+        exams.append({"name": ex["name"], "day": ex["day"],
+                      "priority": ex.get("priority", 1.0),
+                      "topics": bindings})
     new_config = dict(config)
     new_config["exams"] = exams
     return {
@@ -435,6 +466,10 @@ def validate_state(state: dict) -> dict:
             raise ValueError(
                 f"rest day in state must be 0 or later, got {dv}"
             )
+    if "utility" in config:
+        # A state written before utility policies existed has no
+        # block and loads as legacy; a present block must be valid.
+        validate_utility_block(config["utility"], "utility in state")
     topics = state.get("topics")
     if not isinstance(topics, dict):
         raise ValueError(
@@ -472,6 +507,14 @@ def validate_state(state: dict) -> dict:
                 f"day for exam {name!r} in state must be 0 or later, "
                 f"got {day}"
             )
+        if "priority" in ex and ex["priority"] is not None:
+            prio = _as_finite_number(
+                ex["priority"], f"priority for exam {name!r} in state")
+            if prio <= 0:
+                raise ValueError(
+                    f"priority for exam {name!r} in state must be "
+                    f"greater than 0, got {prio}"
+                )
         bindings = ex.get("topics")
         if not isinstance(bindings, list) or not bindings:
             raise ValueError(
@@ -786,7 +829,9 @@ def _migrate_v0(state: dict) -> dict:
             if tid not in topics:
                 topics[tid] = memory_for(t["name"], t.get("difficulty", 3))
             bindings.append({"id": tid, "weight": t.get("weight", 1.0)})
-        exams.append({"name": ex["name"], "day": ex["day"], "topics": bindings})
+        exams.append({"name": ex["name"], "day": ex["day"],
+                      "priority": ex.get("priority", 1.0),
+                      "topics": bindings})
     # A legacy topic no exam references still carries memory state;
     # keep it rather than dropping logged progress.
     for name, mem in legacy_topics.items():
@@ -796,6 +841,9 @@ def _migrate_v0(state: dict) -> dict:
             topics[tid] = memory_for(name, fallback)
     new_config = dict(config)
     new_config["exams"] = exams
+    # A legacy config carries no utility block; normalize it to the
+    # legacy default so a migrated state matches a fresh one.
+    new_config["utility"] = validate_utility_block(config.get("utility"))
     return {
         "schema_version": SCHEMA_VERSION,
         "day0": state["day0"],

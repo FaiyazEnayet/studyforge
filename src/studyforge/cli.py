@@ -19,7 +19,33 @@ from .activities import (
 from .explain import explain_plan, explanation_to_json
 from .memory import TopicState, fit_stability, initial_stability
 from .models import DEFAULT_MODEL, get_model, get_model_by_version, list_models
-from .planner import PlanTopic, build_plan, to_schedule
+from .planner import (
+    PlanTopic,
+    build_plan,
+    compare_policies,
+    to_schedule,
+)
+from .utility import (
+    UTILITY_POLICIES,
+    policy_from_config,
+    policy_from_overrides,
+)
+
+
+def _resolve_policy(config: dict, args: argparse.Namespace):
+    """The effective utility policy: the config's, with CLI overrides.
+
+    `--policy` and `--fairness-floor` override the config for this
+    run only; with neither flag the config's own policy applies
+    (legacy when the config says nothing).
+    """
+    base = policy_from_config(config)
+    policy = getattr(args, "policy", None)
+    floor = getattr(args, "fairness_floor", None)
+    if policy is None and floor is None:
+        return base
+    return policy_from_overrides(base, policy=policy,
+                                 fairness_floor=floor)
 
 
 def _plan_topics(state: dict, model=None) -> list[PlanTopic]:
@@ -185,7 +211,8 @@ def _print_schedule(state: dict, sched: dict[int, list[tuple[str, int]]],
 def _objective_of(state: dict, plan_days: dict[str, list[int]]) -> float:
     from .planner import objective
 
-    return objective(_plan_topics(state), plan_days)
+    return objective(_plan_topics(state), plan_days,
+                     policy=policy_from_config(state["config"]))
 
 
 def cmd_plan(args: argparse.Namespace) -> None:
@@ -208,20 +235,28 @@ def cmd_plan(args: argparse.Namespace) -> None:
             )
     state = st.new_state(cfg)
     model = get_model(args.model)
+    policy = _resolve_policy(cfg, args)
     topics = _plan_topics(state, model=model)
     horizon = max(t.latest_exam_day for t in topics)
     rest = set(cfg["rest_days"])
     plan, obj = build_plan(
         topics, horizon, cfg["daily_budget_minutes"],
         cfg["session_minutes"], rest, start_day=0, seed=args.seed,
-        model=model,
+        model=model, policy=policy,
     )
     sched = to_schedule(plan, cfg["session_minutes"])
     _store_plan(state, sched)
     state["model_version"] = model.version
+    # Record the policy this plan was actually built under, so a
+    # later replan, what-if, or explain reads the same policy back.
+    state["config"]["utility"] = {
+        "policy": policy.mode,
+        "fairness_floor": policy.fairness_floor,
+    }
     st.save_state(state, args.state)
     n_sessions = sum(len(v) for v in plan.values())
     print(f"Study plan: {n_sessions} sessions, objective {obj:.3f}")
+    print(f"Utility policy: {policy.mode}")
     print(f"Model: {model.version}")
     print(f"Budget: {cfg['daily_budget_minutes']} min/day, "
           f"sessions of {cfg['session_minutes']} min")
@@ -354,11 +389,13 @@ def cmd_log(args: argparse.Namespace) -> None:
 
 def _rebuild(state: dict, today: int, seed: int,
              extra: dict[int, int] | None = None,
-             model=None):
+             model=None, policy=None):
     """Rebuild the plan from today. extra maps day -> added minutes of cap."""
     cfg = state["config"]
     if model is None:
         model = get_model_by_version(_model_version(state))
+    if policy is None:
+        policy = policy_from_config(cfg)
     topics = _plan_topics(state, model=model)
     horizon = max(t.latest_exam_day for t in topics)
     rest = set(cfg["rest_days"])
@@ -366,7 +403,7 @@ def _rebuild(state: dict, today: int, seed: int,
         plan, obj = build_plan(
             topics, horizon, cfg["daily_budget_minutes"],
             cfg["session_minutes"], rest, start_day=today, seed=seed,
-            model=model,
+            model=model, policy=policy,
         )
         return plan, obj, horizon
     # per-day caps for the what-if run: the same build_plan pipeline
@@ -379,7 +416,7 @@ def _rebuild(state: dict, today: int, seed: int,
     plan, obj = build_plan(
         topics, horizon, cfg["daily_budget_minutes"],
         cfg["session_minutes"], rest, start_day=today, seed=seed,
-        model=model, caps=caps)
+        model=model, caps=caps, policy=policy)
     return plan, obj, horizon
 
 
@@ -416,16 +453,23 @@ def cmd_replan(args: argparse.Namespace) -> None:
         for d, sessions in old_plan.items()
     }
     model = get_model(args.model) if args.model else None
-    plan, obj, horizon = _rebuild(state, today, args.seed, model=model)
+    policy = _resolve_policy(state["config"], args)
+    plan, obj, horizon = _rebuild(state, today, args.seed, model=model,
+                                  policy=policy)
     sched = to_schedule(plan, cfg["session_minutes"])
     _store_plan(state, sched, today=today, previous=old_plan)
     if model is not None:
         state["model_version"] = model.version
+    state["config"]["utility"] = {
+        "policy": policy.mode,
+        "fairness_floor": policy.fairness_floor,
+    }
     st.save_state(state, args.state)
     added, removed = _diff_plans(old_sched, sched, today)
     n_sessions = sum(len(v) for v in plan.values())
     print(f"Replanned from day {today}: {n_sessions} sessions, "
           f"objective {obj:.3f}")
+    print(f"Utility policy: {policy.mode}")
     print(f"Model: {_model_version(state)}")
     if added:
         print("Added sessions:")
@@ -488,20 +532,22 @@ def cmd_what_if(args: argparse.Namespace) -> None:
     model = get_model(args.model) if args.model else None
     if model is None:
         model = get_model_by_version(_model_version(state))
+    policy = _resolve_policy(state["config"], args)
     topics = _plan_topics(state, model=model)
     horizon = max(t.latest_exam_day for t in topics)
     rest = set(cfg["rest_days"])
     base_plan, base_obj = build_plan(
         topics, horizon, cfg["daily_budget_minutes"],
         cfg["session_minutes"], rest, start_day=today, seed=args.seed,
-        model=model,
+        model=model, policy=policy,
     )
     extra = {args.day: args.extra_minutes}
     new_plan, new_obj, _ = _rebuild(state, today, args.seed, extra=extra,
-                                    model=model)
+                                    model=model, policy=policy)
     base_sched = to_schedule(base_plan, cfg["session_minutes"])
     new_sched = to_schedule(new_plan, cfg["session_minutes"])
     added, removed = _diff_plans(base_sched, new_sched, today)
+    print(f"Utility policy: {policy.mode}")
     print(f"Baseline objective: {base_obj:.3f}")
     print(f"With +{args.extra_minutes} min on day {args.day}: {new_obj:.3f} "
           f"({new_obj - base_obj:+.3f})")
@@ -536,13 +582,15 @@ def cmd_explain(args: argparse.Namespace) -> None:
     if not plan_days:
         print("No stored plan to explain yet; run `plan` first.")
         raise SystemExit(1)
+    policy = policy_from_config(cfg)
     ex = explain_plan(
         topics, plan_days, horizon, cfg["daily_budget_minutes"],
         cfg["session_minutes"], rest, start_day=today, as_of=today,
-        model=model, perturbations=not args.no_perturb)
+        model=model, policy=policy, perturbations=not args.no_perturb)
     print(f"Explanation for the stored plan "
           f"({ex['n_sessions']} sessions, "
           f"objective {ex['objective']:.3f}):")
+    print(f"Utility policy: {ex['utility_policy']['policy']}")
     print(f"Model: {ex['model']}")
     print("Per-topic contributions to the objective:")
     for t in ex["contributions"]["by_topic"]:
@@ -590,6 +638,52 @@ def cmd_explain(args: argparse.Namespace) -> None:
         with open(args.out, "w") as f:
             f.write(explanation_to_json(ex))
         print(f"Wrote explanation JSON to {args.out}")
+
+
+def cmd_compare_policies(args: argparse.Namespace) -> None:
+    state = st.load_state(args.state)
+    today = args.today if args.today is not None else st.day0_today(state)
+    cfg = state["config"]
+    model = get_model(args.model) if args.model else None
+    if model is None:
+        model = get_model_by_version(_model_version(state))
+    policy = policy_from_config(cfg)
+    topics = _plan_topics(state, model=model)
+    horizon = max(t.latest_exam_day for t in topics)
+    rest = set(cfg["rest_days"])
+    comp = compare_policies(
+        topics, horizon, cfg["daily_budget_minutes"],
+        cfg["session_minutes"], rest, start_day=today,
+        as_of=today, model=model, priorities=policy.priorities,
+        fairness_floor=policy.fairness_floor)
+    exams = comp["exams"]
+    print("Policy comparison on the same instance "
+          f"(readiness is per-exam normalized recall):")
+    header = f"{'Policy':18s} {'Measure':>8s} " + " ".join(
+        f"{e[:14]:>14s}" for e in exams)
+    print(header)
+    for name, entry in comp["policies"].items():
+        cells = " ".join(
+            f"{(entry['readiness'][e] or 0.0):14.3f}" for e in exams)
+        print(f"{name:18s} {entry['measure']:8.3f} {cells}")
+    print("Sessions per exam:")
+    for name, entry in comp["policies"].items():
+        cells = ", ".join(
+            f"{e}: {entry['sessions_per_exam'].get(e, 0)}" for e in exams)
+        print(f"  {name}: {cells}")
+    dominated = [n for n, e in comp["policies"].items()
+                 if any(e["dominates"][o]
+                        for o in comp["policies"] if o != n)]
+    for name in dominated:
+        beaten = [o for o in comp["policies"]
+                  if o != name and comp["policies"][name]["dominates"][o]]
+        print(f"  {name} dominates: {', '.join(beaten)}")
+    if policy.fairness_floor is not None:
+        for name, entry in comp["policies"].items():
+            if entry["fairness_floor"] is not None:
+                print(f"  {name}: fairness floor "
+                      f"{entry['fairness_floor']:.2f} "
+                      f"{'met' if entry['floor_met'] else 'NOT met'}")
 
 
 def cmd_export(args: argparse.Namespace) -> None:
@@ -642,6 +736,12 @@ def build_parser() -> argparse.ArgumentParser:
                          "already holds logged observations")
     pp.add_argument("--model", choices=list_models(), default=DEFAULT_MODEL,
                     help="memory model for planning (default: exponential)")
+    pp.add_argument("--policy", choices=list(UTILITY_POLICIES), default=None,
+                    help="exam utility policy for this run (default: the "
+                         "policy in the exams file, legacy when absent)")
+    pp.add_argument("--fairness-floor", type=float, default=None,
+                    help="readiness level 0 to 1 every exam must reach "
+                         "(needs a normalized or min_readiness policy)")
     pp.set_defaults(func=cmd_plan)
 
     pl = sub.add_parser("log", help="log a completed study session")
@@ -674,6 +774,12 @@ def build_parser() -> argparse.ArgumentParser:
     pr.add_argument("--model", choices=list_models(), default=None,
                     help="memory model for planning (default: the "
                          "model stored on the state)")
+    pr.add_argument("--policy", choices=list(UTILITY_POLICIES), default=None,
+                    help="exam utility policy for this run (default: the "
+                         "policy stored on the state)")
+    pr.add_argument("--fairness-floor", type=float, default=None,
+                    help="readiness level 0 to 1 every exam must reach "
+                         "(needs a normalized or min_readiness policy)")
     pr.set_defaults(func=cmd_replan)
 
     ps = sub.add_parser("status", help="per-topic recall and exam readiness")
@@ -688,7 +794,23 @@ def build_parser() -> argparse.ArgumentParser:
     pw.add_argument("--model", choices=list_models(), default=None,
                     help="memory model for planning (default: the "
                          "model stored on the state)")
+    pw.add_argument("--policy", choices=list(UTILITY_POLICIES), default=None,
+                    help="exam utility policy for this run (default: the "
+                         "policy stored on the state)")
+    pw.add_argument("--fairness-floor", type=float, default=None,
+                    help="readiness level 0 to 1 every exam must reach "
+                         "(needs a normalized or min_readiness policy)")
     pw.set_defaults(func=cmd_what_if)
+
+    pc = sub.add_parser("compare-policies",
+                        help="build one plan per utility policy on the "
+                             "same instance and compare their per-exam "
+                             "readiness")
+    pc.add_argument("--today", type=int, default=None)
+    pc.add_argument("--model", choices=list_models(), default=None,
+                    help="memory model for planning (default: the "
+                         "model stored on the state)")
+    pc.set_defaults(func=cmd_compare_policies)
 
     pe = sub.add_parser("explain", help="explain the stored plan: "
                                           "contributions, binding "

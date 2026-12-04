@@ -66,9 +66,22 @@ import time
 from dataclasses import dataclass
 
 from .models import ExponentialModel, get_model
+from .utility import (
+    POLICY_LEGACY,
+    POLICY_MIN_READINESS,
+    POLICY_NORMALIZED,
+    UtilityPolicy,
+    effective_binding_weights,
+    exam_weight_totals,
+    per_exam_readiness,
+)
 
 # The model used whenever none is chosen: the unchanged baseline.
 _DEFAULT_MODEL = ExponentialModel()
+# The policy used whenever none is chosen: legacy scoring, exactly
+# the old sum of raw weight times recall, so existing callers change
+# nothing by leaving it out.
+_DEFAULT_POLICY = UtilityPolicy()
 
 MAX_PER_TOPIC_PER_DAY = 2
 MIN_GAIN = 1e-12
@@ -446,6 +459,7 @@ def objective(
     plan: dict[str, list[int]],
     as_of: int | None = None,
     model=None,
+    policy=None,
 ) -> float:
     """Sum over topics and their exam bindings of weight * recall.
 
@@ -455,21 +469,380 @@ def objective(
     chase) it. Bindings whose as-of recall is unavailable (None)
     never contribute. `model` selects the memory model; with none
     given each topic's own model applies, else the default.
+
+    `policy` selects the exam utility (see `utility`): with none
+    given, or with the legacy policy, the score is the old raw sum
+    of weight times recall. Under the normalized policy each
+    binding carries its exam priority times its normalized topic
+    weight, ``p_e * q_{e,t}``, so rescaling the weights inside one
+    exam changes nothing. Under the min-readiness policy the
+    returned value is not a sum at all: it is the weakest exam's
+    normalized readiness, the minimum over exams of
+    ``sum_t q_{e,t} R_{e,t}`` (an exam with no available binding
+    counts as zero there, following the same convention as the
+    per-binding contribution, and is listed as unavailable by
+    `policy_report`).
     """
     if as_of is not None:
         as_of = _require_int(as_of, "as_of")
         if as_of < 0:
             raise ValueError(f"as_of must be 0 or later, got {as_of}")
+    if policy is None:
+        policy = _DEFAULT_POLICY
+    if policy.mode == POLICY_MIN_READINESS:
+        readiness = exam_readiness(topics, plan, as_of=as_of, model=model)
+        return min(0.0 if v is None else v for v in readiness.values())
+    eff = effective_binding_weights(topics, policy)
     total = 0.0
     for tp in topics:
         _, Rs = simulate(tp, plan.get(tp.name, []), model=model)
-        for (_, w, exam_day), R in zip(tp.bindings, Rs):
+        for (exam, _, exam_day), R in zip(tp.bindings, Rs):
             if R is None:
                 continue
             if as_of is not None and exam_day <= as_of:
                 continue
-            total += w * R
+            total += eff[(tp.name, exam)] * R
     return total
+
+
+def exam_readiness(
+    topics: list[PlanTopic],
+    plan: dict[str, list[int]],
+    as_of: int | None = None,
+    model=None,
+) -> dict[str, float | None]:
+    """Per-exam weight-normalized recall at exam time, under a plan.
+
+    Each exam's readiness is ``sum_t q_{e,t} R_{e,t}``: the topic
+    weights inside the exam normalized to sum to 1, times predicted
+    recall at that exam's day. Bindings at or before `as_of` do not
+    count, and an exam with no available binding reports None
+    instead of an invented number. This is the quantity the
+    fairness floor and the min-readiness policy are stated in, and
+    it is scale invariant: rescaling the weights inside one exam
+    changes nothing here.
+    """
+    totals = exam_weight_totals(topics)
+    records = []
+    for tp in topics:
+        _, Rs = simulate(tp, plan.get(tp.name, []), model=model)
+        for (exam, w, exam_day), R in zip(tp.bindings, Rs):
+            if as_of is not None and exam_day <= as_of:
+                continue
+            records.append((exam, w, R))
+    return per_exam_readiness(records, totals)
+
+
+def policy_measure(
+    topics: list[PlanTopic],
+    plan: dict[str, list[int]],
+    policy=None,
+    as_of: int | None = None,
+    model=None,
+) -> float:
+    """The plan's score under `policy`: the policy's own measure.
+
+    This is `objective` with the policy applied, stated plainly:
+    legacy and normalized policies are scored by their weighted
+    sum, the min-readiness policy by its weakest exam's readiness.
+    """
+    return objective(topics, plan, as_of=as_of, model=model,
+                     policy=policy)
+
+
+def policy_report(
+    topics: list[PlanTopic],
+    plan: dict[str, list[int]],
+    policy=None,
+    as_of: int | None = None,
+    model=None,
+) -> dict:
+    """One plan judged under one policy, with the fairness facts.
+
+    Reports the policy's measure, the per-exam normalized
+    readiness, the sorted readiness vector (weakest first, the
+    lexicographic order a fairness comparison reads in), the
+    sessions each exam actually gets, whether the fairness floor
+    is met, and which exams have no available readiness estimate.
+    Unavailable exams count as zero in the minimum, never as an
+    invented readiness.
+    """
+    if policy is None:
+        policy = _DEFAULT_POLICY
+    readiness = exam_readiness(topics, plan, as_of=as_of, model=model)
+    totals = exam_weight_totals(topics)
+    sorted_readiness = sorted(
+        (0.0 if v is None else v, exam)
+        for exam, v in readiness.items())
+    sessions_per_exam: dict[str, int] = {}
+    for tp in topics:
+        for exam, _, exam_day in tp.bindings:
+            sessions_per_exam[exam] = sessions_per_exam.get(exam, 0) + sum(
+                1 for d in plan.get(tp.name, []) if d < exam_day)
+    floor = policy.fairness_floor
+    floor_met = True if floor is None else all(
+        (0.0 if v is None else v) >= floor - 1e-12
+        for v in readiness.values())
+    return {
+        "policy": policy.mode,
+        "priorities": {exam: policy.priority_of(exam)
+                       for exam in sorted(totals)},
+        "fairness_floor": floor,
+        "measure": policy_measure(topics, plan, policy, as_of=as_of,
+                                  model=model),
+        "readiness": dict(readiness),
+        "min_readiness": sorted_readiness[0][0] if sorted_readiness else 0.0,
+        "sorted_readiness": [
+            {"exam": exam, "readiness": value}
+            for value, exam in sorted_readiness],
+        "sessions_per_exam": sessions_per_exam,
+        "weight_totals": totals,
+        "floor_met": floor_met,
+        "unavailable_exams": sorted(
+            exam for exam, v in readiness.items() if v is None),
+    }
+
+
+def _exam_readiness_cached(cache, topics, plan, exams_wanted,
+                           as_of=None, model=None):
+    """Per-exam readiness for selected exams, via the search cache.
+
+    Only topics bound to a wanted exam are simulated, and the cache
+    memoizes each topic's simulate result, so evaluating many trial
+    moves stays cheap. Unavailable bindings report None, as in
+    `exam_readiness`.
+    """
+    totals = exam_weight_totals(topics)
+    records = []
+    for tp in topics:
+        if not any(e in exams_wanted for e, _, _ in tp.bindings):
+            continue
+        _, Rs = cache.simulate(tp, plan.get(tp.name, []), model)
+        for (exam, w, exam_day), R in zip(tp.bindings, Rs):
+            if exam not in exams_wanted:
+                continue
+            if as_of is not None and exam_day <= as_of:
+                continue
+            records.append((exam, w, R))
+    return per_exam_readiness(
+        records, {e: totals[e] for e in exams_wanted})
+
+
+# The lift pass runs at most this many accepted moves. Each move
+# strictly raises the minimum readiness, so the loop always ends;
+# the bound only guards pathological inputs.
+MAX_LIFT_MOVES = 200
+
+
+def _lift_weakest_exam(run, horizon, daily_cap, session_min, rest_days,
+                       start_day=0, caps=None):
+    """Lift the weakest exam until the floor is met (or no move helps).
+
+    Runs on a `_SearchRun` after the normal greedy, local search,
+    and exchange phases. Each round finds the exam with the lowest
+    normalized readiness (ties by exam name, so the choice is
+    deterministic) and takes the single best move that raises the
+    minimum readiness across all exams: first an added session on
+    a weak exam's topic, then, when no day has room, relocating a
+    session from another exam's topic onto a weak exam's topic.
+    A move is accepted only when the minimum readiness rises by
+    more than MIN_GAIN, so the pass can never make the weakest exam
+    worse to help another. It stops when every exam is at or above
+    the fairness floor (or, with no floor set under the
+    min-readiness policy, when no single move improves the minimum
+    any further).
+
+    Returns (moves, floor_met, min_readiness): the number of moves
+    applied, whether the floor holds at the end (True when no floor
+    is set), and the final minimum readiness.
+    """
+    policy = run.policy
+    floor = policy.fairness_floor
+    topics = run.topics
+    rest = set(rest_days)
+
+    def cap_of(day):
+        return caps.get(day, daily_cap) if caps else daily_cap
+
+    def readiness(plan):
+        return _exam_readiness_cached(
+            run.cache, topics, plan,
+            {e for tp in topics for e, _, _ in tp.bindings},
+            as_of=run.as_of, model=run.model)
+
+    def min_of(read):
+        return min(0.0 if v is None else v for v in read.values())
+
+    def weakest(read):
+        ranked = sorted((0.0 if v is None else v, e)
+                        for e, v in read.items())
+        return ranked[0][1], ranked[0][0]
+
+    moves = 0
+    for _ in range(MAX_LIFT_MOVES):
+        read = readiness(run.plan)
+        weak, weak_val = weakest(read)
+        if floor is not None and weak_val >= floor - 1e-12:
+            break
+        current_min = min_of(read)
+        weak_topics = sorted(
+            (tp for tp in topics
+             if any(e == weak for e, _, _ in tp.bindings)),
+            key=lambda t: t.name)
+        # Candidate 1: add a session to a weak exam's topic.
+        best_add = None
+        for tp in weak_topics:
+            last_day = min(horizon, tp.latest_exam_day)
+            for d in range(start_day, last_day):
+                if d in rest:
+                    continue
+                if run.used.get(d, 0) + session_min > cap_of(d):
+                    continue
+                if run.plan[tp.name].count(d) >= MAX_PER_TOPIC_PER_DAY:
+                    continue
+                trial = {k: list(v) for k, v in run.plan.items()}
+                trial[tp.name] = sorted(trial[tp.name] + [d])
+                new_read = _exam_readiness_cached(
+                    run.cache, topics, trial, {weak},
+                    as_of=run.as_of, model=run.model)
+                gain = (0.0 if new_read[weak] is None
+                        else new_read[weak]) - weak_val
+                if gain > MIN_GAIN and (best_add is None
+                                        or gain > best_add[0] + MIN_GAIN):
+                    best_add = (gain, tp.name, d)
+        if best_add is not None:
+            _, name, d = best_add
+            run.apply_add(name, d)
+            moves += 1
+            continue
+        # Candidate 2: relocate a session onto a weak exam's topic.
+        # The move must raise the minimum readiness over ALL exams,
+        # so a session is never stolen from an exam that would
+        # become weaker than the one it helps.
+        best_move = None
+        sessions = sorted((n, d) for n, ds in run.plan.items()
+                          for d in ds if n in run.by_name)
+        for name, d in sessions:
+            donor = run.by_name[name]
+            if any(e == weak for e, _, _ in donor.bindings):
+                continue
+            donor_exams = {e for e, _, _ in donor.bindings}
+            for tp in weak_topics:
+                last_day = min(horizon, tp.latest_exam_day)
+                for d2 in range(start_day, last_day):
+                    if d2 in rest:
+                        continue
+                    room = run.used.get(d2, 0) - (
+                        session_min if d2 == d else 0)
+                    if room + session_min > cap_of(d2):
+                        continue
+                    trial = {k: list(v) for k, v in run.plan.items()}
+                    trial[name].remove(d)
+                    trial[tp.name] = sorted(trial[tp.name] + [d2])
+                    if trial[tp.name].count(d2) > MAX_PER_TOPIC_PER_DAY:
+                        continue
+                    affected = donor_exams | {weak}
+                    new_read = _exam_readiness_cached(
+                        run.cache, topics, trial, affected,
+                        as_of=run.as_of, model=run.model)
+                    others = [v for e, v in read.items()
+                              if e not in affected]
+                    new_min = min(
+                        [0.0 if v is None else v
+                         for v in new_read.values()] +
+                        [0.0 if v is None else v for v in others])
+                    gain = new_min - current_min
+                    if gain > MIN_GAIN and (best_move is None
+                                            or gain > best_move[0]
+                                            + MIN_GAIN):
+                        best_move = (gain, name, d, tp.name, d2)
+        if best_move is None:
+            break
+        _, name, d, name2, d2 = best_move
+        run.apply_move(name, d, name2, d2)
+        moves += 1
+    final_read = readiness(run.plan)
+    final_min = min_of(final_read)
+    floor_met = True if floor is None else final_min >= floor - 1e-12
+    return moves, floor_met, final_min
+
+
+def compare_policies(topics, horizon, daily_cap, session_min, rest_days,
+                     start_day=0, as_of=None, model=None, caps=None,
+                     priorities=None, fairness_floor=None):
+    """Build one plan per utility policy on the same instance.
+
+    Every policy plans the same topics under the same constraints,
+    so the comparison is apples to apples: legacy (raw weights),
+    normalized (priority times normalized weights), and
+    min_readiness (weakest exam first). With `fairness_floor`
+    given, a fourth plan adds the floor to the normalized policy.
+    Each entry reports its plan, its own measure, its per-exam
+    normalized readiness, the sessions each exam gets, and which
+    other plans it dominates: a plan dominates another when its
+    readiness is at least as high on every exam and strictly
+    higher on at least one. Dominance is read off the reported
+    readiness vectors, so a caller can recompute it directly.
+    """
+    if priorities is None:
+        priorities = {}
+    specs = [
+        (POLICY_LEGACY,
+         UtilityPolicy(mode=POLICY_LEGACY)),
+        (POLICY_NORMALIZED,
+         UtilityPolicy(mode=POLICY_NORMALIZED, priorities=priorities)),
+        (POLICY_MIN_READINESS,
+         UtilityPolicy(mode=POLICY_MIN_READINESS,
+                       priorities=priorities)),
+    ]
+    if fairness_floor is not None:
+        specs.append(
+            ("normalized_floor",
+             UtilityPolicy(mode=POLICY_NORMALIZED, priorities=priorities,
+                           fairness_floor=fairness_floor)))
+    entries = {}
+    for name, policy in specs:
+        plan, _ = build_plan(topics, horizon, daily_cap, session_min,
+                             rest_days, start_day=start_day, as_of=as_of,
+                             model=model, caps=caps, policy=policy)
+        report = policy_report(topics, plan, policy, as_of=as_of,
+                               model=model)
+        entries[name] = {
+            "policy": policy.mode,
+            "fairness_floor": policy.fairness_floor,
+            "plan": {k: list(v) for k, v in plan.items()},
+            "measure": report["measure"],
+            "readiness": report["readiness"],
+            "min_readiness": report["min_readiness"],
+            "sessions_per_exam": report["sessions_per_exam"],
+            "floor_met": report["floor_met"],
+            "dominates": {},
+        }
+    names = list(entries)
+    for a in names:
+        for b in names:
+            if a == b:
+                continue
+            ra = entries[a]["readiness"]
+            rb = entries[b]["readiness"]
+            exams = set(ra) | set(rb)
+            va = {e: 0.0 if ra.get(e) is None else ra[e] for e in exams}
+            vb = {e: 0.0 if rb.get(e) is None else rb[e] for e in exams}
+            entries[a]["dominates"][b] = (
+                all(va[e] >= vb[e] for e in exams)
+                and any(va[e] > vb[e] for e in exams))
+    return {
+        "policies": entries,
+        "exams": sorted({e for tp in topics for e, _, _ in tp.bindings}),
+        "note": (
+            "Each policy planned the same topics under the same "
+            "constraints; readiness is the per-exam normalized "
+            "recall, so the numbers compare directly across "
+            "policies. A plan dominates another when its readiness "
+            "is at least as high on every exam and strictly higher "
+            "on at least one."
+        ),
+    }
 
 
 def _day_has_room(
@@ -577,16 +950,28 @@ class _ObjectiveCache:
         self._simulate[key] = result
         return result[0], list(result[1])
 
-    def contribution(self, topic: PlanTopic, days, as_of=None, model=None):
-        """The topic's share of the objective for ``days``."""
+    def contribution(self, topic: PlanTopic, days, as_of=None, model=None,
+                     eff_weights=None):
+        """The topic's share of the objective for ``days``.
+
+        ``eff_weights`` maps (topic name, exam) to the weight that
+        binding carries; with none given the raw binding weights
+        apply, which is the legacy score. Normalized and
+        min-readiness searches pass the exam-priority times
+        normalized-weight map, so the delta-evaluated search
+        maximizes exactly the objective the policy states.
+        """
         _, recalls = self.simulate(topic, days, model)
         total = 0.0
-        for (_, w, exam_day), R in zip(topic.bindings, recalls):
+        for (exam, w, exam_day), R in zip(topic.bindings, recalls):
             if R is None:
                 continue
             if as_of is not None and exam_day <= as_of:
                 continue
-            total += w * R
+            if eff_weights is None:
+                total += w * R
+            else:
+                total += eff_weights[(topic.name, exam)] * R
         return total
 
 
@@ -602,12 +987,22 @@ class _SearchRun:
     """
 
     def __init__(self, topics, plan=None, as_of=None, model=None,
-                 session_min=25):
+                 session_min=25, policy=None):
         self.topics = sorted(topics, key=lambda t: t.name)
         self.by_name = {t.name: t for t in self.topics}
         self.as_of = as_of
         self.model = model
         self.session_min = session_min
+        # The policy this search maximizes, and the per-binding
+        # weights it implies. Legacy keeps the raw weights (the
+        # map is None, so contribution falls back to them);
+        # normalized and min-readiness searches use priority times
+        # normalized weight, computed once here from the full topic
+        # list, since one exam's weight total spans its topics.
+        self.policy = policy if policy is not None else _DEFAULT_POLICY
+        self.eff_weights = (
+            None if self.policy.mode == POLICY_LEGACY
+            else effective_binding_weights(topics, self.policy))
         self.cache = _ObjectiveCache()
         self.plan: dict[str, list[int]] = {
             k: sorted(v) for k, v in (plan or {}).items()
@@ -616,7 +1011,7 @@ class _SearchRun:
             self.plan.setdefault(tp.name, [])
         self.contrib = {
             tp.name: self.cache.contribution(
-                tp, self.plan[tp.name], as_of, model)
+                tp, self.plan[tp.name], as_of, model, self.eff_weights)
             for tp in self.topics
         }
         self.used: dict[int, int] = {}
@@ -630,13 +1025,15 @@ class _SearchRun:
 
     def _refresh(self, name: str) -> None:
         self.contrib[name] = self.cache.contribution(
-            self.by_name[name], self.plan[name], self.as_of, self.model)
+            self.by_name[name], self.plan[name], self.as_of, self.model,
+            self.eff_weights)
 
     def add_gain(self, name: str, day: int) -> float:
         self.evaluations += 1
         tp = self.by_name[name]
         days = sorted(self.plan[name] + [day])
-        return (self.cache.contribution(tp, days, self.as_of, self.model)
+        return (self.cache.contribution(tp, days, self.as_of, self.model,
+                                       self.eff_weights)
                 - self.contrib[name])
 
     def drop_gain(self, name: str, day: int) -> float:
@@ -644,7 +1041,8 @@ class _SearchRun:
         tp = self.by_name[name]
         days = list(self.plan[name])
         days.remove(day)
-        return (self.cache.contribution(tp, days, self.as_of, self.model)
+        return (self.cache.contribution(tp, days, self.as_of, self.model,
+                                       self.eff_weights)
                 - self.contrib[name])
 
     def move_gain(self, name: str, day: int, name2: str, day2: int) -> float:
@@ -655,17 +1053,18 @@ class _SearchRun:
             days.remove(day)
             days.append(day2)
             return (self.cache.contribution(tp, days, self.as_of,
-                                           self.model)
+                                           self.model, self.eff_weights)
                     - self.contrib[name])
         tp = self.by_name[name]
         tp2 = self.by_name[name2]
         days = list(self.plan[name])
         days.remove(day)
         days2 = sorted(self.plan[name2] + [day2])
-        return ((self.cache.contribution(tp, days, self.as_of, self.model)
+        return ((self.cache.contribution(tp, days, self.as_of, self.model,
+                                        self.eff_weights)
                  - self.contrib[name])
                 + (self.cache.contribution(tp2, days2, self.as_of,
-                                          self.model)
+                                          self.model, self.eff_weights)
                    - self.contrib[name2]))
 
     def swap_gain(self, n1: str, d1: int, n2: str, d2: int) -> float:
@@ -680,10 +1079,10 @@ class _SearchRun:
         days2.remove(d2)
         days2.append(d1)
         return ((self.cache.contribution(tp1, days1, self.as_of,
-                                        self.model)
+                                        self.model, self.eff_weights)
                  - self.contrib[n1])
                 + (self.cache.contribution(tp2, days2, self.as_of,
-                                          self.model)
+                                          self.model, self.eff_weights)
                    - self.contrib[n2]))
 
     def apply_add(self, name: str, day: int) -> None:
@@ -872,7 +1271,7 @@ def _exchange_search(run, max_rounds=MAX_EXCHANGE_ROUNDS,
 
 
 def oracle_gap(topics, plan, horizon, session_min, rest_days,
-               start_day=0, as_of=None, model=None):
+               start_day=0, as_of=None, model=None, policy=None):
     """Reference oracle gap for a plan.
 
     The oracle is the sum over topics of the solo greedy objective:
@@ -886,13 +1285,16 @@ def oracle_gap(topics, plan, horizon, session_min, rest_days,
     it enumerates every feasible schedule instead of planning each
     topic alone.
     """
-    achieved = objective(topics, plan, as_of=as_of, model=model)
+    achieved = objective(topics, plan, as_of=as_of, model=model,
+                         policy=policy)
     oracle = 0.0
     for tp in topics:
         solo = greedy([tp], horizon, daily_cap=10 ** 9,
                       session_min=session_min, rest_days=set(rest_days),
-                      start_day=start_day, as_of=as_of, model=model)
-        oracle += objective([tp], solo, as_of=as_of, model=model)
+                      start_day=start_day, as_of=as_of, model=model,
+                      policy=policy)
+        oracle += objective([tp], solo, as_of=as_of, model=model,
+                            policy=policy)
     return oracle, achieved, oracle - achieved
 
 
@@ -1052,7 +1454,7 @@ def _exact_candidate_days(topic, horizon, start_day, rest_days, caps,
 
 def exact_oracle(topics, horizon, daily_cap, session_min, rest_days,
                  start_day=0, as_of=None, model=None, caps=None,
-                 max_slots=MAX_EXACT_SLOTS):
+                 max_slots=MAX_EXACT_SLOTS, policy=None):
     """The true optimum over every feasible schedule, on a small domain.
 
     Enumerates all feasible schedules for the given topics under
@@ -1114,6 +1516,11 @@ def exact_oracle(topics, horizon, daily_cap, session_min, rest_days,
         )
     n_days = len({d for ds in days_by_topic.values() for d in ds})
 
+    if policy is None:
+        policy = _DEFAULT_POLICY
+    eff_weights = (
+        None if policy.mode == POLICY_LEGACY
+        else effective_binding_weights(topics, policy))
     cache = _ObjectiveCache()
     # Per-topic options: every (days, contribution, minutes per day).
     topic_options = []
@@ -1133,7 +1540,7 @@ def exact_oracle(topics, horizon, daily_cap, session_min, rest_days,
                     used[d] = c * session_min
             options.append((plan_days,
                             cache.contribution(tp, plan_days, as_of,
-                                               model),
+                                               model, eff_weights),
                             used))
             options_evaluated += 1
         topic_options.append(options)
@@ -1199,7 +1606,7 @@ def exact_oracle(topics, horizon, daily_cap, session_min, rest_days,
     # The reported optimum is recomputed through objective itself,
     # so it uses exactly the planner's scoring, not just the cache.
     optimal_objective = objective(topics, optimal_plan, as_of=as_of,
-                                  model=model)
+                                  model=model, policy=policy)
     feasible = any(optimal_plan[tp.name] for tp in ordered)
     return ExactOracleResult(
         optimal_plan=optimal_plan,
@@ -1217,7 +1624,7 @@ def exact_oracle(topics, horizon, daily_cap, session_min, rest_days,
 
 def compare_to_exact(topics, horizon, daily_cap, session_min, rest_days,
                      start_day=0, as_of=None, model=None, caps=None,
-                     max_slots=MAX_EXACT_SLOTS, plan=None):
+                     max_slots=MAX_EXACT_SLOTS, plan=None, policy=None):
     """Measure a plan against the exact small oracle.
 
     Runs the exact oracle on the given small domain and reports
@@ -1240,28 +1647,29 @@ def compare_to_exact(topics, horizon, daily_cap, session_min, rest_days,
     oracle = exact_oracle(topics, horizon, daily_cap, session_min,
                           rest_days, start_day=start_day,
                           as_of=effective_as_of, model=model, caps=caps,
-                          max_slots=max_slots)
+                          max_slots=max_slots, policy=policy)
     if plan is None:
         plan, _ = build_plan(topics, horizon, daily_cap, session_min,
                              rest_days, start_day=start_day,
                              as_of=effective_as_of, model=model,
-                             caps=caps)
+                             caps=caps, policy=policy)
         greedy_plan = greedy(topics, horizon, daily_cap, session_min,
                              rest_days, start_day=start_day,
                              as_of=effective_as_of, model=model,
-                             caps=caps)
+                             caps=caps, policy=policy)
     else:
         greedy_plan = greedy(topics, horizon, daily_cap, session_min,
                              rest_days, start_day=start_day,
                              as_of=effective_as_of, model=model,
-                             caps=caps)
+                             caps=caps, policy=policy)
     plan = {tp.name: sorted(plan.get(tp.name, [])) for tp in topics}
     greedy_plan = {tp.name: sorted(greedy_plan.get(tp.name, []))
                    for tp in topics}
     plan_objective = objective(topics, plan, as_of=effective_as_of,
-                               model=model)
+                               model=model, policy=policy)
     greedy_objective = objective(topics, greedy_plan,
-                                 as_of=effective_as_of, model=model)
+                                 as_of=effective_as_of, model=model,
+                                 policy=policy)
     optimal = oracle.optimal_objective
     absolute_gap = optimal - plan_objective
     greedy_absolute_gap = optimal - greedy_objective
@@ -1310,6 +1718,7 @@ def greedy(
     as_of: int | None = None,
     model=None,
     caps: dict[int, int] | None = None,
+    policy=None,
 ) -> dict[str, list[int]]:
     """Greedily add the highest marginal gain session until none helps.
 
@@ -1323,7 +1732,7 @@ def greedy(
     _validate_schedule_args(topics, horizon, daily_cap, session_min,
                             rest_days, start_day, as_of=as_of, caps=caps)
     run = _SearchRun(topics, as_of=as_of, model=model,
-                     session_min=session_min)
+                     session_min=session_min, policy=policy)
     _add_best_loop(run, horizon, daily_cap, session_min, set(rest_days),
                    start_day, caps)
     return run.plan
@@ -1341,6 +1750,7 @@ def local_search(
     caps: dict[int, int] | None = None,
     as_of: int | None = None,
     model=None,
+    policy=None,
 ) -> dict[str, list[int]]:
     """Best improvement moves until convergence. Deterministic.
 
@@ -1361,7 +1771,7 @@ def local_search(
                     f"got {dv}"
                 )
     run = _SearchRun(topics, plan=plan, as_of=as_of, model=model,
-                     session_min=session_min)
+                     session_min=session_min, policy=policy)
     _local_search_loop(run, horizon, daily_cap, session_min,
                        set(rest_days), start_day, max_passes, caps)
     return run.plan
@@ -1379,6 +1789,7 @@ def build_plan(
     model=None,
     stats: dict | None = None,
     caps: dict[int, int] | None = None,
+    policy=None,
 ) -> tuple[dict[str, list[int]], float]:
     """Greedy allocation followed by local search.
 
@@ -1401,6 +1812,18 @@ def build_plan(
     day participate, so replanning never counts or chases a past
     exam's contribution. `model` selects the memory model; with none
     given each topic's own model applies, else the default.
+
+    `policy` selects the exam utility (see `utility`): with none
+    given, or with the legacy policy, the search maximizes the old
+    raw sum of weight times recall. Under a normalized policy the
+    search maximizes priority times normalized weight instead, and
+    under the min-readiness policy, or whenever a fairness floor is
+    set, a final lift pass raises the weakest exam first until the
+    floor is met or no single move improves the minimum readiness
+    any further. The returned value is the plan's score under the
+    policy's own measure (for min-readiness, the weakest exam's
+    readiness). `stats` gains the lift counts and whether the floor
+    holds when a lift pass runs.
     """
     _ = seed
     _validate_schedule_args(topics, horizon, daily_cap, session_min,
@@ -1408,15 +1831,17 @@ def build_plan(
     rest = set(rest_days or ())
     if as_of is None:
         as_of = start_day
+    if policy is None:
+        policy = _DEFAULT_POLICY
     run = _SearchRun(topics, as_of=as_of, model=model,
-                     session_min=session_min)
+                     session_min=session_min, policy=policy)
     _add_best_loop(run, horizon, daily_cap, session_min, rest, start_day,
                    caps=caps)
     _local_search_loop(run, horizon, daily_cap, session_min, rest,
                        start_day, caps=caps)
     oracle, achieved, gap = oracle_gap(
         topics, run.plan, horizon, session_min, rest, start_day,
-        as_of=as_of, model=model)
+        as_of=as_of, model=model, policy=policy)
     exchanged = (0, 0)
     if oracle > 0 and gap / oracle > EXCHANGE_GAP_THRESHOLD:
         exchanged = _exchange_search(run)
@@ -1428,6 +1853,13 @@ def build_plan(
                                   start_day, caps=caps)
             if run.plan == before and added == 0:
                 break
+    lift_moves = 0
+    floor_met: bool | None = None
+    min_readiness: float | None = None
+    if policy.needs_lift():
+        lift_moves, floor_met, min_readiness = _lift_weakest_exam(
+            run, horizon, daily_cap, session_min, rest, start_day,
+            caps=caps)
     if stats is not None:
         stats.update({
             "cache_hits": run.cache.hits,
@@ -1438,8 +1870,13 @@ def build_plan(
             "oracle_gap": gap,
             "exchange_rounds": exchanged[0],
             "exchange_swaps": exchanged[1],
+            "utility_policy": policy.mode,
+            "lift_moves": lift_moves,
+            "floor_met": floor_met,
+            "min_readiness": min_readiness,
         })
-    return run.plan, objective(topics, run.plan, as_of=as_of, model=model)
+    return run.plan, objective(topics, run.plan, as_of=as_of, model=model,
+                               policy=policy)
 
 
 def to_schedule(

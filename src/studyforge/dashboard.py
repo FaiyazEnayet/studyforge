@@ -23,6 +23,7 @@ from .memory import TopicState, fit_stability, initial_stability
 from .models import ExponentialModel, get_model
 from .models.base import ModelState
 from .planner import PlanTopic, build_plan, simulate, to_schedule
+from .utility import policy_from_config
 
 
 def fresh_topics(config: dict) -> list[PlanTopic]:
@@ -78,22 +79,26 @@ def plan_data(config: dict, today: int = 0, seed: int = 0,
     schedule (day -> [(topic, minutes)]), horizon, per-topic info
     (sessions, final stability, recall at exam, bindings, exam_days,
     and exam_day as the latest binding deadline), per-exam summary
-    (sessions, minutes, weighted recall at exam after the plan),
-    per-day minutes used, session counts, and model_version tagging
-    which memory model produced the predictions. `model` selects the
-    memory model; with none given the default exponential model runs.
+    (sessions, minutes, weighted recall at exam after the plan, the
+    exam's declared priority, and its raw topic-weight total),
+    per-day minutes used, session counts, the utility policy the
+    plan was built under, and model_version tagging which memory
+    model produced the predictions. `model` selects the memory
+    model; with none given the default exponential model runs.
     """
     if isinstance(model, str):
         model = get_model(model)
     if model is None:
         model = ExponentialModel()
+    policy = policy_from_config(config)
     topics = fresh_topics(config)
     horizon = max(t.latest_exam_day for t in topics)
     rest = set(config["rest_days"])
     daily = config["daily_budget_minutes"]
     sess = config["session_minutes"]
     plan, obj = build_plan(topics, horizon, daily, sess, rest,
-                           start_day=today, seed=seed, model=model)
+                           start_day=today, seed=seed, model=model,
+                           policy=policy)
     sched = to_schedule(plan, sess)
     by_name = {t.name: t for t in topics}
     from .state import topic_id as _tid
@@ -146,6 +151,14 @@ def plan_data(config: dict, today: int = 0, seed: int = 0,
             "sessions": sessions,
             "minutes": minutes,
             "recall_at_exam": num / den if den else 0.0,
+            # The declared priority (how much the exam itself
+            # matters) and the raw topic-weight total (whose scale
+            # used to implicitly set the exam's importance). Under
+            # the legacy policy the objective still scores raw
+            # weights; under a normalized policy the priority and
+            # the normalized weights decide instead.
+            "priority": policy.priority_of(ex["name"]),
+            "weight_total": sum(t["weight"] for t in ex["topics"]),
         }
 
     day_minutes = {d: sum(m for _, m in sessions)
@@ -155,6 +168,7 @@ def plan_data(config: dict, today: int = 0, seed: int = 0,
         "config": config,
         "plan": plan,
         "objective": obj,
+        "utility_policy": policy.to_dict(),
         "model_version": model.version,
         "schedule": sched,
         "horizon": horizon,
@@ -228,15 +242,17 @@ def what_if_data(config: dict, today: int, day: int,
     objective delta, and the added/displaced session lists.
     """
     state = _state_from_config(config)
+    policy = policy_from_config(config)
     topics = _cli._plan_topics(state)
     horizon = max(t.latest_exam_day for t in topics)
     rest = set(config["rest_days"])
     base_plan, base_obj = build_plan(
         topics, horizon, config["daily_budget_minutes"],
         config["session_minutes"], rest, start_day=today, seed=seed,
+        policy=policy,
     )
     new_plan, new_obj, _ = _cli._rebuild(
-        state, today, seed, extra={day: extra_minutes})
+        state, today, seed, extra={day: extra_minutes}, policy=policy)
     base_sched = to_schedule(base_plan, config["session_minutes"])
     new_sched = to_schedule(new_plan, config["session_minutes"])
     added, removed = _cli._diff_plans(base_sched, new_sched, today)
@@ -252,6 +268,7 @@ def what_if_data(config: dict, today: int, day: int,
         "baseline_obj": base_obj,
         "new_obj": new_obj,
         "delta": new_obj - base_obj,
+        "utility_policy": policy.to_dict(),
         "added": [(d, exam_str[n], n, m) for d, n, m in added],
         "removed": [(d, exam_str[n], n, m) for d, n, m in removed],
     }
