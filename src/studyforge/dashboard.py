@@ -22,7 +22,13 @@ from . import cli as _cli
 from .memory import TopicState, fit_stability, initial_stability
 from .models import ExponentialModel, get_model
 from .models.base import ModelState
-from .planner import PlanTopic, build_plan, simulate, to_schedule
+from .planner import (
+    PlanTopic,
+    _coerce_policy,
+    build_plan,
+    simulate,
+    to_schedule,
+)
 
 
 def fresh_topics(config: dict) -> list[PlanTopic]:
@@ -71,29 +77,40 @@ def topic_exam_day(info: dict) -> int:
 
 
 def plan_data(config: dict, today: int = 0, seed: int = 0,
-              model=None) -> dict:
+              model=None, policy=None) -> dict:
     """Run the real planner and return everything the dashboard needs.
 
     Returns a dict with: plan (topic -> sorted days), objective,
     schedule (day -> [(topic, minutes)]), horizon, per-topic info
     (sessions, final stability, recall at exam, bindings, exam_days,
     and exam_day as the latest binding deadline), per-exam summary
-    (sessions, minutes, weighted recall at exam after the plan),
-    per-day minutes used, session counts, and model_version tagging
-    which memory model produced the predictions. `model` selects the
-    memory model; with none given the default exponential model runs.
+    (sessions, minutes, weighted recall at exam after the plan, the
+    exam's priority, and its contribution to the objective under the
+    active policy), per-day minutes used, session counts, and
+    model_version tagging which memory model produced the predictions.
+    `model` selects the memory model; with none given the default
+    exponential model runs. `policy` selects the objective (legacy
+    by default). An exam's objective contribution is its term in
+    the objective for the additive policies (the raw weight times
+    recall sum for legacy, the priority times readiness for
+    normalized); for the fairness modes, which score whole exams,
+    it is the exam's readiness, the per-exam quantity the policy
+    optimizes. The contributions add up to the objective exactly
+    for the additive policies.
     """
     if isinstance(model, str):
         model = get_model(model)
     if model is None:
         model = ExponentialModel()
+    policy = _coerce_policy(policy)
     topics = fresh_topics(config)
     horizon = max(t.latest_exam_day for t in topics)
     rest = set(config["rest_days"])
     daily = config["daily_budget_minutes"]
     sess = config["session_minutes"]
     plan, obj = build_plan(topics, horizon, daily, sess, rest,
-                           start_day=today, seed=seed, model=model)
+                           start_day=today, seed=seed, model=model,
+                           policy=policy)
     sched = to_schedule(plan, sess)
     by_name = {t.name: t for t in topics}
     from .state import topic_id as _tid
@@ -146,6 +163,12 @@ def plan_data(config: dict, today: int = 0, seed: int = 0,
             "sessions": sessions,
             "minutes": minutes,
             "recall_at_exam": num / den if den else 0.0,
+            "priority": ex.get("priority", 1.0),
+            "objective_contribution": (
+                num if policy.mode == "legacy"
+                else (policy.priority(ex["name"]) * num / den
+                      if policy.mode == "normalized" and den else
+                      (num / den if den else 0.0))),
         }
 
     day_minutes = {d: sum(m for _, m in sessions)
@@ -155,6 +178,7 @@ def plan_data(config: dict, today: int = 0, seed: int = 0,
         "config": config,
         "plan": plan,
         "objective": obj,
+        "policy": policy.to_dict(),
         "model_version": model.version,
         "schedule": sched,
         "horizon": horizon,
@@ -221,12 +245,14 @@ def _state_from_config(config: dict) -> dict:
 
 
 def what_if_data(config: dict, today: int, day: int,
-                 extra_minutes: int, seed: int = 0) -> dict:
+                 extra_minutes: int, seed: int = 0, policy=None) -> dict:
     """Baseline plan vs plan with extra minutes on one day.
 
     Uses the same rebuild path as the CLI. Returns objectives, the
     objective delta, and the added/displaced session lists.
+    `policy` selects the objective (legacy by default).
     """
+    policy = _coerce_policy(policy)
     state = _state_from_config(config)
     topics = _cli._plan_topics(state)
     horizon = max(t.latest_exam_day for t in topics)
@@ -234,9 +260,10 @@ def what_if_data(config: dict, today: int, day: int,
     base_plan, base_obj = build_plan(
         topics, horizon, config["daily_budget_minutes"],
         config["session_minutes"], rest, start_day=today, seed=seed,
+        policy=policy,
     )
     new_plan, new_obj, _ = _cli._rebuild(
-        state, today, seed, extra={day: extra_minutes})
+        state, today, seed, extra={day: extra_minutes}, policy=policy)
     base_sched = to_schedule(base_plan, config["session_minutes"])
     new_sched = to_schedule(new_plan, config["session_minutes"])
     added, removed = _cli._diff_plans(base_sched, new_sched, today)

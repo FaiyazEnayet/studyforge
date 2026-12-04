@@ -92,7 +92,17 @@ def validate_config(config: dict) -> dict:
     topic names, difficulty outside 1 to 5, nonfinite or non-positive
     weights, and zero or negative session lengths or daily caps. Every
     rejection names the bad value and what to fix.
+
+    Each exam may carry a `priority` (default 1.0, finite and greater
+    than zero): how much that exam matters once topic weights are
+    normalized inside each exam. The top level may carry
+    `objective_policy` (one of the planner's objective modes,
+    default "legacy") and `fairness_floor` (a readiness floor in
+    [0, 1], default none). All three are optional: a config without
+    them plans exactly as before, with the legacy weighted sum.
     """
+    from .planner import OBJECTIVE_MODES
+
     if not isinstance(config, dict):
         raise ValueError(
             f"config must be a mapping of settings, got "
@@ -117,6 +127,21 @@ def validate_config(config: dict) -> dict:
                 "rest days count forward from today (day 0)"
             )
         rest.append(dv)
+    objective_policy = config.get("objective_policy", "legacy")
+    if (not isinstance(objective_policy, str)
+            or objective_policy not in OBJECTIVE_MODES):
+        raise ValueError(
+            f"objective_policy must be one of {list(OBJECTIVE_MODES)}, "
+            f"got {objective_policy!r}"
+        )
+    fairness_floor = config.get("fairness_floor")
+    if fairness_floor is not None:
+        floor = _as_finite_number(fairness_floor, "fairness_floor")
+        if not 0.0 <= floor <= 1.0:
+            raise ValueError(
+                f"fairness floor must be between 0 and 1, got {floor}"
+            )
+        fairness_floor = floor
     exams = config.get("exams")
     if not isinstance(exams, list) or not exams:
         raise ValueError(
@@ -125,6 +150,7 @@ def validate_config(config: dict) -> dict:
         )
     seen_exams: set[str] = set()
     seen_ids: dict[str, str] = {}
+    norm_exams = []
     for ex in exams:
         if not isinstance(ex, dict):
             raise ValueError(
@@ -148,6 +174,13 @@ def validate_config(config: dict) -> dict:
             raise ValueError(
                 f"day for exam {name!r} must be 0 or later, got {day}; "
                 "exam days count forward from today (day 0)"
+            )
+        priority = _as_finite_number(
+            ex.get("priority", 1.0), f"priority for exam {name!r}")
+        if priority <= 0:
+            raise ValueError(
+                f"priority for exam {name!r} must be greater than 0, "
+                f"got {priority}; give the exam a positive priority"
             )
         topics = ex.get("topics")
         if not isinstance(topics, list) or not topics:
@@ -200,11 +233,15 @@ def validate_config(config: dict) -> dict:
                     f"be greater than 0, got {w}; give the topic a "
                     "positive weight"
                 )
+        norm_exams.append({"name": name, "day": day,
+                           "priority": priority, "topics": topics})
     return {
         "daily_budget_minutes": daily_cap,
         "session_minutes": session_minutes,
         "rest_days": sorted(set(rest)),
-        "exams": exams,
+        "objective_policy": objective_policy,
+        "fairness_floor": fairness_floor,
+        "exams": norm_exams,
     }
 
 
@@ -281,14 +318,64 @@ def load_config(path: str) -> dict:
                 }
             )
         exams.append(
-            {"name": str(name), "day": ex["day"], "topics": topics}
+            {"name": str(name), "day": ex["day"],
+             "priority": ex.get("priority", 1.0), "topics": topics}
         )
     return validate_config({
         "daily_budget_minutes": cfg.get("daily_budget_minutes", 120),
         "session_minutes": cfg.get("session_minutes", 25),
         "rest_days": cfg.get("rest_days", []),
+        "objective_policy": cfg.get("objective_policy", "legacy"),
+        "fairness_floor": cfg.get("fairness_floor"),
         "exams": exams,
     })
+
+
+def policy_from_config(config: dict):
+    """The objective policy a config declares (legacy by default).
+
+    Priorities come from the per-exam `priority` entries (1.0 when
+    absent); the mode and fairness floor come from the top-level
+    `objective_policy` and `fairness_floor` settings. A config
+    without any of them is the legacy weighted sum.
+    """
+    from .planner import ObjectivePolicy
+
+    priorities = tuple(
+        (ex["name"], ex.get("priority", 1.0))
+        for ex in config.get("exams", []))
+    return ObjectivePolicy(
+        mode=config.get("objective_policy", "legacy"),
+        priorities=priorities,
+        fairness_floor=config.get("fairness_floor"))
+
+
+def policy_from_state(state: dict):
+    """The objective policy a state carries (legacy by default).
+
+    The mode and floor live on the state's `objective_policy`
+    record when one was stored (by `plan` with an objective
+    choice), else on the state's config; priorities always come
+    from the config's per-exam entries. A state written before
+    policies existed has neither and plans as legacy.
+    """
+    from .planner import ObjectivePolicy
+
+    config = state.get("config", {})
+    stored = state.get("objective_policy") or {}
+    if not isinstance(stored, dict):
+        raise ValueError(
+            f"objective_policy in state must be an object, got "
+            f"{type(stored).__name__}"
+        )
+    priorities = tuple(
+        (ex["name"], ex.get("priority", 1.0))
+        for ex in config.get("exams", []))
+    return ObjectivePolicy(
+        mode=stored.get("mode", config.get("objective_policy", "legacy")),
+        priorities=priorities,
+        fairness_floor=stored.get("fairness_floor",
+                                  config.get("fairness_floor")))
 
 
 def day0_today(state: dict) -> int:
@@ -336,13 +423,25 @@ def new_state(config: dict) -> dict:
                     "last_review": None,
                 }
             bindings.append({"id": tid, "weight": t["weight"]})
-        exams.append({"name": ex["name"], "day": ex["day"], "topics": bindings})
+        exams.append({"name": ex["name"], "day": ex["day"],
+                      "priority": ex.get("priority", 1.0),
+                      "topics": bindings})
     new_config = dict(config)
     new_config["exams"] = exams
+    from .planner import OBJECTIVE_POLICY_VERSION
+
     return {
         "schema_version": SCHEMA_VERSION,
         "day0": date.today().isoformat(),
         "config": new_config,
+        # The objective policy is versioned on its own record, so an
+        # older state without it keeps planning as legacy, and a
+        # stored policy from an unknown version fails loudly.
+        "objective_policy": {
+            "mode": config.get("objective_policy", "legacy"),
+            "version": OBJECTIVE_POLICY_VERSION,
+            "fairness_floor": config.get("fairness_floor"),
+        },
         "topics": topics,
         "history": [],
         "plan": {},
@@ -447,6 +546,41 @@ def validate_state(state: dict) -> dict:
             "state config needs at least one exam; fix the state file "
             "or rebuild it with `plan`"
         )
+    # The stored objective policy is optional: a state written
+    # before policies existed has none and plans as legacy. When
+    # present it must name a known mode, a known version, and a
+    # fairness floor in [0, 1].
+    stored_policy = state.get("objective_policy")
+    if stored_policy is not None:
+        from .planner import OBJECTIVE_MODES, OBJECTIVE_POLICY_VERSION
+
+        if not isinstance(stored_policy, dict):
+            raise ValueError(
+                f"objective_policy in state must be an object, got "
+                f"{type(stored_policy).__name__}"
+            )
+        mode = stored_policy.get("mode", "legacy")
+        if mode not in OBJECTIVE_MODES:
+            raise ValueError(
+                f"objective_policy in state has unknown mode {mode!r}; "
+                f"choose one of {list(OBJECTIVE_MODES)}"
+            )
+        version = stored_policy.get("version", OBJECTIVE_POLICY_VERSION)
+        if version != OBJECTIVE_POLICY_VERSION:
+            raise ValueError(
+                f"objective_policy in state has unsupported version "
+                f"{version!r}; this build understands version "
+                f"{OBJECTIVE_POLICY_VERSION}"
+            )
+        floor = stored_policy.get("fairness_floor")
+        if floor is not None:
+            floor_num = _as_finite_number(
+                floor, "fairness floor in state objective_policy")
+            if not 0.0 <= floor_num <= 1.0:
+                raise ValueError(
+                    f"fairness floor in state objective_policy must be "
+                    f"between 0 and 1, got {floor_num}"
+                )
     seen_exams: set[str] = set()
     bound_ids: set[str] = set()
     for ex in exams:
@@ -471,6 +605,14 @@ def validate_state(state: dict) -> dict:
             raise ValueError(
                 f"day for exam {name!r} in state must be 0 or later, "
                 f"got {day}"
+            )
+        priority = _as_finite_number(
+            ex.get("priority", 1.0),
+            f"priority for exam {name!r} in state")
+        if priority <= 0:
+            raise ValueError(
+                f"priority for exam {name!r} in state must be greater "
+                f"than 0, got {priority}"
             )
         bindings = ex.get("topics")
         if not isinstance(bindings, list) or not bindings:
@@ -786,7 +928,9 @@ def _migrate_v0(state: dict) -> dict:
             if tid not in topics:
                 topics[tid] = memory_for(t["name"], t.get("difficulty", 3))
             bindings.append({"id": tid, "weight": t.get("weight", 1.0)})
-        exams.append({"name": ex["name"], "day": ex["day"], "topics": bindings})
+        exams.append({"name": ex["name"], "day": ex["day"],
+                      "priority": ex.get("priority", 1.0),
+                      "topics": bindings})
     # A legacy topic no exam references still carries memory state;
     # keep it rather than dropping logged progress.
     for name, mem in legacy_topics.items():
@@ -796,6 +940,11 @@ def _migrate_v0(state: dict) -> dict:
             topics[tid] = memory_for(name, fallback)
     new_config = dict(config)
     new_config["exams"] = exams
+    # The policy fields are optional on older states: migration fills
+    # the legacy defaults, so a migrated state matches what new_state
+    # builds from the same config today.
+    new_config.setdefault("objective_policy", "legacy")
+    new_config.setdefault("fairness_floor", None)
     return {
         "schema_version": SCHEMA_VERSION,
         "day0": state["day0"],

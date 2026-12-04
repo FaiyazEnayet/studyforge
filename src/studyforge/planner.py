@@ -11,6 +11,16 @@ planned reviews through the memory model. Constraints: a daily minutes
 cap, no sessions on rest days or on/after a topic's exam day, and at most
 two sessions of one topic per day (a spacing guardrail against cramming).
 
+Which sum is maximized is the objective policy (`ObjectivePolicy`,
+legacy by default): the original weight times recall sum, a
+normalized sum that rescales each exam's topic weights to one and
+weights exams by an explicit priority, or one of the fairness
+modes (min-readiness, lexicographic) that lift the weakest exam
+first. A fairness floor option keeps a weak exam from silently
+getting nothing. `compare_policies` builds the plan under each
+policy on the same instance so the tradeoff is measured, not
+assumed.
+
 Evaluation is as-of disciplined: each exam's recall is computed from
 the memory state as of that exam's day (logged reviews are replayed,
 never borrowed from a later day), and planning objectives take an
@@ -91,6 +101,316 @@ MAX_EXACT_SEARCH_SPACE = 250_000
 # A relative gap divides by the optimal objective, which is
 # meaningless when the optimum is at (or near) zero.
 _RELATIVE_GAP_FLOOR = 1e-12
+
+# Objective policies (A08). The planner used to score every plan
+# with one fixed sum, weight times recall over every binding, so an
+# exam whose topic weights summed to five quietly dominated one
+# whose weights summed to one. A policy now says explicitly how
+# exam utility is scored:
+#   legacy: the original sum, weight times recall per binding.
+#   normalized: per-exam normalized topic weights q (each exam's
+#     weights rescaled to sum to one) times an explicit exam
+#     priority p, J = sum_e p_e sum_t q_{e,t} R_{e,t}. Rescaling
+#     the weights inside one exam cannot change the plan; raising
+#     an exam's priority can.
+#   min_readiness: J is the lowest per-exam readiness (normalized
+#     weighted recall), so the plan lifts the weakest exam first.
+#   lexicographic: J is the sorted readiness vector, weakest
+#     first, scored with steep base-100 weights, so the plan
+#     raises exams in order from weakest upward. The weights are
+#     normalized (weakest at full weight, the next at one
+#     hundredth, and so on), which keeps J in a readable range
+#     near [0, 1]. The steep weights make the weakest exam
+#     dominate the tradeoff: a gain on a weaker exam is refused
+#     only when it is smaller than one hundredth of what a
+#     stronger exam loses, which is the resolution the search
+#     treats as a tie.
+# Legacy is the default, and older configs and states without a
+# policy keep planning exactly as before.
+OBJECTIVE_MODES = ("legacy", "normalized", "min_readiness",
+                   "lexicographic")
+OBJECTIVE_POLICY_VERSION = 1
+# The fairness-floor loop doubles the weakest exam's priority this
+# many times at most before reporting the floor unmet.
+MAX_FLOOR_ROUNDS = 8
+# Full-recompute search (used by the non-additive policies, whose
+# objective does not split per topic) caps its local search passes
+# here: each pass rescores the whole plan, so unbounded passes
+# would be slow on large schedules.
+MAX_FULL_SEARCH_PASSES = 10
+# The min-readiness search scores the minimum plus this fraction
+# of total readiness. A bare minimum has no gradient from an empty
+# plan: one session cannot lift the minimum while another exam
+# still sits at zero, so greedy would stop before starting. The
+# small total-readiness term gives every session a gradient while
+# keeping the minimum dominant (a minimum gap above this fraction
+# of the readiness range can never be traded away), and the
+# reported objective stays the plain minimum.
+MIN_SEARCH_TIEBREAK = 0.001
+# The lexicographic weights: each exam in the sorted readiness
+# order counts this many times less than the one before it, so the
+# weakest exam dominates the tradeoff up to a one-hundredth
+# resolution.
+LEXICOGRAPHIC_BASE = 100.0
+
+
+@dataclass(frozen=True)
+class ObjectivePolicy:
+    """How the planner scores a plan, in versioned form.
+
+    `mode` is one of OBJECTIVE_MODES. `priorities` maps exam names
+    to their priority (default 1.0 for an exam not listed); only
+    the normalized mode uses them, since legacy scores raw weights
+    and the fairness modes optimize readiness directly. A priority
+    must be finite and greater than zero. `fairness_floor` is an
+    optional readiness floor in [0, 1]: with an additive mode the
+    planner boosts the weakest exam's priority until every exam
+    reaches it (or the round cap is hit); the fairness modes
+    already maximize the weakest exam, so the floor is only
+    reported there, never boosted. `version` tags the policy
+    shape, so a stored policy from an unknown version fails
+    loudly instead of being read as something else.
+    """
+
+    mode: str = "legacy"
+    priorities: tuple[tuple[str, float], ...] = ()
+    fairness_floor: float | None = None
+    version: int = OBJECTIVE_POLICY_VERSION
+
+    def __post_init__(self):
+        if self.mode not in OBJECTIVE_MODES:
+            raise ValueError(
+                f"unknown objective mode {self.mode!r}; choose one of "
+                f"{list(OBJECTIVE_MODES)}"
+            )
+        if self.version != OBJECTIVE_POLICY_VERSION:
+            raise ValueError(
+                f"unsupported objective policy version {self.version!r}; "
+                f"this build understands version "
+                f"{OBJECTIVE_POLICY_VERSION}"
+            )
+        cleaned = []
+        for exam, value in self.priorities:
+            if not isinstance(exam, str) or not exam.strip():
+                raise ValueError(
+                    "an exam priority needs a non-empty exam name, got "
+                    f"{exam!r}"
+                )
+            v = _require_finite(value, f"priority for exam {exam!r}")
+            if v <= 0:
+                raise ValueError(
+                    f"priority for exam {exam!r} must be greater than 0, "
+                    f"got {v}"
+                )
+            cleaned.append((exam, v))
+        object.__setattr__(
+            self, "priorities",
+            tuple(sorted(cleaned, key=lambda pair: pair[0])))
+        if self.fairness_floor is not None:
+            floor = _require_finite(self.fairness_floor, "fairness floor")
+            if not 0.0 <= floor <= 1.0:
+                raise ValueError(
+                    f"fairness floor must be between 0 and 1, got {floor}"
+                )
+            object.__setattr__(self, "fairness_floor", floor)
+
+    def priority(self, exam: str) -> float:
+        """The priority for one exam (1.0 when not listed)."""
+        for name, value in self.priorities:
+            if name == exam:
+                return value
+        return 1.0
+
+    @property
+    def is_additive(self) -> bool:
+        """True when the objective splits into per-topic shares.
+
+        Only the additive modes run through the delta-scored
+        search: a topic's contribution is a fixed coefficient
+        times recall. The fairness modes score whole exams, so
+        they search by full recompute instead.
+        """
+        return self.mode in ("legacy", "normalized")
+
+    def with_priority(self, exam: str, value: float) -> "ObjectivePolicy":
+        """A copy with one exam's priority replaced."""
+        rest = tuple((n, v) for n, v in self.priorities if n != exam)
+        return ObjectivePolicy(
+            mode=self.mode, priorities=rest + ((exam, value),),
+            fairness_floor=self.fairness_floor, version=self.version)
+
+    def to_dict(self) -> dict:
+        """A plain dict copy, for states and reports."""
+        return {
+            "mode": self.mode,
+            "version": self.version,
+            "priorities": {name: value
+                           for name, value in self.priorities},
+            "fairness_floor": self.fairness_floor,
+        }
+
+    @classmethod
+    def from_dict(cls, data) -> "ObjectivePolicy":
+        """Rebuild a policy from `to_dict` output (or a state file)."""
+        if not isinstance(data, dict):
+            raise ValueError(
+                f"objective policy must be an object, got "
+                f"{type(data).__name__}"
+            )
+        priorities = data.get("priorities", {})
+        if isinstance(priorities, dict):
+            pairs = tuple(sorted(priorities.items()))
+        elif isinstance(priorities, (list, tuple)):
+            pairs = tuple((name, value) for name, value in priorities)
+        else:
+            raise ValueError(
+                "objective policy priorities must be a mapping of exam "
+                f"name to priority, got {priorities!r}"
+            )
+        return cls(
+            mode=data.get("mode", "legacy"),
+            priorities=pairs,
+            fairness_floor=data.get("fairness_floor"),
+            version=data.get("version", OBJECTIVE_POLICY_VERSION),
+        )
+
+    @classmethod
+    def legacy(cls) -> "ObjectivePolicy":
+        """The original weighted sum, unchanged."""
+        return cls(mode="legacy")
+
+    @classmethod
+    def normalized(cls, priorities=(), fairness_floor=None
+                   ) -> "ObjectivePolicy":
+        """Normalized topic weights with explicit exam priorities."""
+        if isinstance(priorities, dict):
+            priorities = tuple(sorted(priorities.items()))
+        return cls(mode="normalized", priorities=tuple(priorities),
+                   fairness_floor=fairness_floor)
+
+
+def _coerce_policy(policy) -> ObjectivePolicy:
+    """None means legacy; a dict is read as a stored policy."""
+    if policy is None:
+        return ObjectivePolicy.legacy()
+    if isinstance(policy, dict):
+        return ObjectivePolicy.from_dict(policy)
+    if isinstance(policy, ObjectivePolicy):
+        return policy
+    raise ValueError(
+        f"objective policy must be an ObjectivePolicy or a dict, got "
+        f"{type(policy).__name__}"
+    )
+
+
+def _validate_policy_for_topics(policy, topics) -> None:
+    """A policy may only prioritize exams the topics bind to."""
+    known = {exam for tp in topics for exam, _, _ in tp.bindings}
+    for exam, _ in policy.priorities:
+        if exam not in known:
+            raise ValueError(
+                f"unknown exam {exam!r} in objective policy priorities; "
+                f"the plan binds these exams: {sorted(known)}"
+            )
+
+
+def _scoped_policy(policy, topics) -> ObjectivePolicy:
+    """`policy` with priorities kept only for exams these topics bind.
+
+    The oracle gap plans each topic alone, so its solo calls see a
+    one-topic list: priorities for the other exams are not wrong
+    there, just out of scope for that call. Scoping keeps the solo
+    topic's own exam priority (its scale still counts) and drops
+    the rest instead of failing the reference computation.
+    """
+    known = {exam for tp in topics for exam, _, _ in tp.bindings}
+    return ObjectivePolicy(
+        mode=policy.mode,
+        priorities=tuple((n, v) for n, v in policy.priorities
+                         if n in known),
+        fairness_floor=policy.fairness_floor,
+        version=policy.version)
+
+
+def _exam_readiness_values(topics, plan, as_of=None, model=None,
+                           simulate_fn=None):
+    """Per-exam readiness: normalized weighted recall at exam day.
+
+    For each exam, readiness is sum(weight * recall) over its
+    available bindings divided by the sum of those bindings'
+    weights, so the weights inside one exam always count relative
+    to each other, never against another exam's weight scale. A
+    binding whose recall is unavailable contributes nothing and
+    its weight leaves the denominator, so the available bindings
+    still sum to one. An exam with no available binding maps to
+    None instead of an invented number. Bindings at or before
+    `as_of` are past exams and never count.
+    """
+    if simulate_fn is None:
+        def simulate_fn(tp, days):
+            return simulate(tp, days, model=model)
+    num: dict[str, float] = {}
+    den: dict[str, float] = {}
+    seen: dict[str, int] = {}
+    for tp in topics:
+        _, recalls = simulate_fn(tp, plan.get(tp.name, []))
+        for (exam, w, exam_day), R in zip(tp.bindings, recalls):
+            if as_of is not None and exam_day <= as_of:
+                continue
+            seen[exam] = exam_day
+            if R is None:
+                continue
+            num[exam] = num.get(exam, 0.0) + w * R
+            den[exam] = den.get(exam, 0.0) + w
+    return {exam: (num[exam] / den[exam] if den.get(exam) else None)
+            for exam in seen}
+
+
+def exam_readiness(topics, plan, as_of=None, model=None
+                   ) -> dict[str, float | None]:
+    """Per-exam readiness for a plan, by exam name.
+
+    Readiness is the normalized weighted recall at each exam's
+    day: the same number whatever the objective policy or the raw
+    weight scale, so plans built under different policies compare
+    on one scale. None marks an exam whose recall cannot be
+    reconstructed from the recorded history.
+    """
+    return _exam_readiness_values(topics, plan, as_of=as_of, model=model)
+
+
+def _available_weight_totals(topics, as_of=None, model=None
+                             ) -> dict[str, float]:
+    """Sum of available binding weights per exam.
+
+    Availability depends only on the recorded history and the
+    as-of day, never on the plan's sessions, so the totals are
+    computed once from empty plans and reused. The normalized
+    mode divides by these totals, which keeps each exam's
+    available weights summing to one.
+    """
+    totals: dict[str, float] = {}
+    for tp in topics:
+        _, recalls = simulate(tp, [], model=model)
+        for (exam, w, exam_day), R in zip(tp.bindings, recalls):
+            if R is None:
+                continue
+            if as_of is not None and exam_day <= as_of:
+                continue
+            totals[exam] = totals.get(exam, 0.0) + w
+    return totals
+
+
+def _policy_score_from_readiness(policy, readiness) -> float:
+    """The fairness-mode objective from per-exam readiness."""
+    values = [v for v in readiness.values() if v is not None]
+    if not values:
+        return 0.0
+    if policy.mode == "min_readiness":
+        return min(values)
+    ordered = sorted(values)
+    return sum(v * (LEXICOGRAPHIC_BASE ** -i)
+               for i, v in enumerate(ordered))
 
 
 def _resolve_model(model, topic=None):
@@ -446,30 +766,48 @@ def objective(
     plan: dict[str, list[int]],
     as_of: int | None = None,
     model=None,
+    policy=None,
 ) -> float:
-    """Sum over topics and their exam bindings of weight * recall.
+    """Score a plan under an objective policy (legacy by default).
 
-    With `as_of` given, only bindings whose exam day is after the
-    as-of day contribute: a past exam's outcome can no longer be
-    changed by planning, so forward replanning must not count (or
-    chase) it. Bindings whose as-of recall is unavailable (None)
-    never contribute. `model` selects the memory model; with none
-    given each topic's own model applies, else the default.
+    Legacy scores the original sum over topics and their exam
+    bindings of weight times recall. Normalized scores J = sum_e
+    p_e sum_t q_{e,t} R_{e,t}: each exam's topic weights are
+    normalized to sum to one inside that exam, then weighted by
+    the exam's priority. Min-readiness scores the lowest per-exam
+    readiness, and lexicographic scores the sorted readiness
+    vector weakest first. With `as_of` given, only bindings whose
+    exam day is after the as-of day contribute: a past exam's
+    outcome can no longer be changed by planning, so forward
+    replanning must not count (or chase) it. Bindings whose
+    as-of recall is unavailable (None) never contribute. `model`
+    selects the memory model; with none given each topic's own
+    model applies, else the default.
     """
     if as_of is not None:
         as_of = _require_int(as_of, "as_of")
         if as_of < 0:
             raise ValueError(f"as_of must be 0 or later, got {as_of}")
-    total = 0.0
-    for tp in topics:
-        _, Rs = simulate(tp, plan.get(tp.name, []), model=model)
-        for (_, w, exam_day), R in zip(tp.bindings, Rs):
-            if R is None:
-                continue
-            if as_of is not None and exam_day <= as_of:
-                continue
-            total += w * R
-    return total
+    policy = _coerce_policy(policy)
+    _validate_policy_for_topics(policy, topics)
+    if policy.mode == "legacy":
+        total = 0.0
+        for tp in topics:
+            _, Rs = simulate(tp, plan.get(tp.name, []), model=model)
+            for (_, w, exam_day), R in zip(tp.bindings, Rs):
+                if R is None:
+                    continue
+                if as_of is not None and exam_day <= as_of:
+                    continue
+                total += w * R
+        return total
+    readiness = _exam_readiness_values(topics, plan, as_of=as_of,
+                                       model=model)
+    if policy.mode == "normalized":
+        return sum(policy.priority(exam) * value
+                   for exam, value in readiness.items()
+                   if value is not None)
+    return _policy_score_from_readiness(policy, readiness)
 
 
 def _day_has_room(
@@ -577,16 +915,34 @@ class _ObjectiveCache:
         self._simulate[key] = result
         return result[0], list(result[1])
 
-    def contribution(self, topic: PlanTopic, days, as_of=None, model=None):
-        """The topic's share of the objective for ``days``."""
+    def contribution(self, topic: PlanTopic, days, as_of=None, model=None,
+                     policy=None, weight_totals=None):
+        """The topic's share of the objective for ``days``.
+
+        Only the additive policies split per topic. Legacy shares
+        are weight times recall; normalized shares are the exam
+        priority times the topic's normalized weight (its weight
+        over the exam's available weight total, passed in as
+        `weight_totals` so one run computes the totals once).
+        """
+        policy = _coerce_policy(policy)
+        if not policy.is_additive:
+            raise ValueError(
+                f"objective mode {policy.mode!r} does not split into "
+                "per-topic shares; score the whole plan instead"
+            )
         _, recalls = self.simulate(topic, days, model)
         total = 0.0
-        for (_, w, exam_day), R in zip(topic.bindings, recalls):
+        for (exam, w, exam_day), R in zip(topic.bindings, recalls):
             if R is None:
                 continue
             if as_of is not None and exam_day <= as_of:
                 continue
-            total += w * R
+            if policy.mode == "legacy":
+                total += w * R
+            else:
+                total += (policy.priority(exam)
+                          * w / weight_totals[exam] * R)
         return total
 
 
@@ -602,11 +958,19 @@ class _SearchRun:
     """
 
     def __init__(self, topics, plan=None, as_of=None, model=None,
-                 session_min=25):
+                 session_min=25, policy=None):
         self.topics = sorted(topics, key=lambda t: t.name)
         self.by_name = {t.name: t for t in self.topics}
         self.as_of = as_of
         self.model = model
+        self.policy = _coerce_policy(policy)
+        _validate_policy_for_topics(self.policy, self.topics)
+        # Normalized shares divide by each exam's available weight
+        # total, computed once here from the topics (availability
+        # never depends on the plan's sessions).
+        self.weight_totals = (
+            _available_weight_totals(self.topics, as_of, model)
+            if self.policy.mode == "normalized" else None)
         self.session_min = session_min
         self.cache = _ObjectiveCache()
         self.plan: dict[str, list[int]] = {
@@ -616,7 +980,8 @@ class _SearchRun:
             self.plan.setdefault(tp.name, [])
         self.contrib = {
             tp.name: self.cache.contribution(
-                tp, self.plan[tp.name], as_of, model)
+                tp, self.plan[tp.name], as_of, model, self.policy,
+                self.weight_totals)
             for tp in self.topics
         }
         self.used: dict[int, int] = {}
@@ -630,13 +995,15 @@ class _SearchRun:
 
     def _refresh(self, name: str) -> None:
         self.contrib[name] = self.cache.contribution(
-            self.by_name[name], self.plan[name], self.as_of, self.model)
+            self.by_name[name], self.plan[name], self.as_of, self.model,
+            self.policy, self.weight_totals)
 
     def add_gain(self, name: str, day: int) -> float:
         self.evaluations += 1
         tp = self.by_name[name]
         days = sorted(self.plan[name] + [day])
-        return (self.cache.contribution(tp, days, self.as_of, self.model)
+        return (self.cache.contribution(tp, days, self.as_of, self.model,
+                                       self.policy, self.weight_totals)
                 - self.contrib[name])
 
     def drop_gain(self, name: str, day: int) -> float:
@@ -644,7 +1011,8 @@ class _SearchRun:
         tp = self.by_name[name]
         days = list(self.plan[name])
         days.remove(day)
-        return (self.cache.contribution(tp, days, self.as_of, self.model)
+        return (self.cache.contribution(tp, days, self.as_of, self.model,
+                                       self.policy, self.weight_totals)
                 - self.contrib[name])
 
     def move_gain(self, name: str, day: int, name2: str, day2: int) -> float:
@@ -655,17 +1023,20 @@ class _SearchRun:
             days.remove(day)
             days.append(day2)
             return (self.cache.contribution(tp, days, self.as_of,
-                                           self.model)
+                                           self.model, self.policy,
+                                           self.weight_totals)
                     - self.contrib[name])
         tp = self.by_name[name]
         tp2 = self.by_name[name2]
         days = list(self.plan[name])
         days.remove(day)
         days2 = sorted(self.plan[name2] + [day2])
-        return ((self.cache.contribution(tp, days, self.as_of, self.model)
+        return ((self.cache.contribution(tp, days, self.as_of, self.model,
+                                        self.policy, self.weight_totals)
                  - self.contrib[name])
                 + (self.cache.contribution(tp2, days2, self.as_of,
-                                          self.model)
+                                          self.model, self.policy,
+                                          self.weight_totals)
                    - self.contrib[name2]))
 
     def swap_gain(self, n1: str, d1: int, n2: str, d2: int) -> float:
@@ -680,10 +1051,12 @@ class _SearchRun:
         days2.remove(d2)
         days2.append(d1)
         return ((self.cache.contribution(tp1, days1, self.as_of,
-                                        self.model)
+                                        self.model, self.policy,
+                                        self.weight_totals)
                  - self.contrib[n1])
                 + (self.cache.contribution(tp2, days2, self.as_of,
-                                          self.model)
+                                          self.model, self.policy,
+                                          self.weight_totals)
                    - self.contrib[n2]))
 
     def apply_add(self, name: str, day: int) -> None:
@@ -871,8 +1244,224 @@ def _exchange_search(run, max_rounds=MAX_EXCHANGE_ROUNDS,
     return rounds, swaps
 
 
+class _PolicyScorer:
+    """Whole-plan scoring for policies that do not split per topic.
+
+    Min-readiness and lexicographic objectives score exams, not
+    topics, so no per-topic contribution exists to delta-score
+    against. The scorer keeps the trajectory cache across
+    candidate evaluations (each candidate rescore is then mostly
+    cache lookups plus arithmetic) and scores a plan with the same
+    semantics as `objective`, except for one search-only
+    adjustment: the min-readiness search adds MIN_SEARCH_TIEBREAK
+    times total readiness to the minimum, so a single session has
+    a gradient from an empty plan. The reported objective stays
+    the plain minimum; the tie-break term only orders the search.
+    """
+
+    def __init__(self, topics, as_of=None, model=None, policy=None):
+        self.topics = sorted(topics, key=lambda t: t.name)
+        self.as_of = as_of
+        self.model = model
+        self.policy = _coerce_policy(policy)
+        _validate_policy_for_topics(self.policy, self.topics)
+        self.cache = _ObjectiveCache()
+        self.weight_totals = (
+            _available_weight_totals(self.topics, as_of, model)
+            if self.policy.mode == "normalized" else None)
+
+    def readiness(self, plan):
+        """Per-exam readiness for `plan` (see `exam_readiness`)."""
+        return _exam_readiness_values(
+            self.topics, plan, as_of=self.as_of, model=self.model,
+            simulate_fn=lambda tp, days: self.cache.simulate(
+                tp, days, self.model))
+
+    def score(self, plan) -> float:
+        """The policy objective for `plan`, as `objective` scores it."""
+        if self.policy.is_additive:
+            total = 0.0
+            for tp in self.topics:
+                total += self.cache.contribution(
+                    tp, plan.get(tp.name, []), self.as_of, self.model,
+                    self.policy, self.weight_totals)
+            return total
+        readiness = self.readiness(plan)
+        values = [v for v in readiness.values() if v is not None]
+        if not values:
+            return 0.0
+        if self.policy.mode == "min_readiness":
+            return min(values) + MIN_SEARCH_TIEBREAK * sum(values)
+        return _policy_score_from_readiness(self.policy, readiness)
+
+
+def _add_best_full_loop(scorer, plan, used, horizon, daily_cap,
+                        session_min, rest_days, start_day, caps=None):
+    """Greedy adds under whole-plan scoring until none helps.
+
+    The full-recompute twin of `_add_best_loop`: topics in name
+    order, days ascending, ties keep the first candidate whose
+    gain clears the current best by more than MIN_GAIN. Returns
+    the number of sessions added.
+    """
+    added = 0
+    while True:
+        current = scorer.score(plan)
+        best = None
+        for tp in scorer.topics:
+            last_day = min(horizon, tp.latest_exam_day)
+            for d in range(start_day, last_day):
+                cap = caps.get(d, daily_cap) if caps else daily_cap
+                if not _day_has_room(used, d, session_min, cap,
+                                     rest_days):
+                    continue
+                if plan[tp.name].count(d) >= MAX_PER_TOPIC_PER_DAY:
+                    continue
+                trial = {k: list(v) for k, v in plan.items()}
+                trial[tp.name].append(d)
+                gain = scorer.score(trial) - current
+                if gain > MIN_GAIN and (best is None
+                                        or gain > best[0] + MIN_GAIN):
+                    best = (gain, tp.name, d)
+        if best is None:
+            return added
+        _, name, d = best
+        plan[name].append(d)
+        plan[name].sort()
+        used[d] = used.get(d, 0) + session_min
+        added += 1
+
+
+def _greedy_full(topics, horizon, daily_cap, session_min, rest_days,
+                 start_day=0, as_of=None, model=None, policy=None,
+                 caps=None):
+    """Greedy allocation scored whole-plan per candidate."""
+    scorer = _PolicyScorer(topics, as_of, model, policy)
+    plan = {tp.name: [] for tp in scorer.topics}
+    used: dict[int, int] = {}
+    _add_best_full_loop(scorer, plan, used, horizon, daily_cap,
+                        session_min, set(rest_days), start_day, caps)
+    return plan
+
+
+def _local_search_full(topics, plan, horizon, daily_cap, session_min,
+                       rest_days, start_day=0, max_passes=MAX_PASSES,
+                       caps=None, as_of=None, model=None, policy=None):
+    """Best-improvement moves under whole-plan scoring.
+
+    The full-recompute twin of `_local_search_loop`: the best
+    drop, move, or displaced add per pass, with the freed capacity
+    refilled by greedy re-augmentation after each accepted move.
+    A displaced add matters for the fairness modes: greedy takes
+    the single best session first, which can spend the last useful
+    day on a strong exam and leave a fast-forgetting exam no day
+    that helps it, and no single drop or move recovers that day.
+    Dropping one session to fit a better one on the same day is
+    evaluated jointly, so the search can trade a strong exam's
+    late day for a weak exam's late day when the policy says the
+    trade is worth it. Passes are capped at MAX_FULL_SEARCH_PASSES,
+    since every candidate here rescores the whole plan.
+    """
+    scorer = _PolicyScorer(topics, as_of, model, policy)
+    plan = {tp.name: sorted(plan.get(tp.name, []))
+            for tp in scorer.topics}
+    used: dict[int, int] = {}
+    for days in plan.values():
+        for d in days:
+            used[d] = used.get(d, 0) + session_min
+
+    def cap_of(day):
+        return caps.get(day, daily_cap) if caps else daily_cap
+
+    rest = set(rest_days or ())
+    for _ in range(min(max_passes, MAX_FULL_SEARCH_PASSES)):
+        current = scorer.score(plan)
+        best = None
+        sessions = sorted((n, d) for n, ds in plan.items()
+                          for d in ds)
+        for name, d in sessions:
+            trial = {k: list(v) for k, v in plan.items()}
+            trial[name].remove(d)
+            gain = scorer.score(trial) - current
+            if gain > MIN_GAIN and (best is None
+                                    or gain > best[0] + MIN_GAIN):
+                best = (gain, ("drop", name, d))
+            for tp2 in scorer.topics:
+                last_day = min(horizon, tp2.latest_exam_day)
+                for d2 in range(start_day, last_day):
+                    if (tp2.name, d2) == (name, d):
+                        continue
+                    if d2 in rest:
+                        continue
+                    room = used.get(d2, 0) + (0 if d2 == d else session_min)
+                    if room > cap_of(d2):
+                        continue
+                    cnt = plan[tp2.name].count(d2)
+                    if tp2.name == name:
+                        cnt = plan[name].count(d2)
+                    if cnt >= MAX_PER_TOPIC_PER_DAY:
+                        continue
+                    trial = {k: list(v) for k, v in plan.items()}
+                    trial[name].remove(d)
+                    trial[tp2.name].append(d2)
+                    trial[tp2.name].sort()
+                    gain = scorer.score(trial) - current
+                    if gain > MIN_GAIN and (best is None
+                                            or gain > best[0] + MIN_GAIN):
+                        best = (gain, ("move", name, d, tp2.name, d2))
+        # Displaced adds: a session that only fits on a full day,
+        # evaluated jointly with dropping one session from that day.
+        for tp2 in scorer.topics:
+            last_day = min(horizon, tp2.latest_exam_day)
+            for d2 in range(start_day, last_day):
+                if d2 in rest:
+                    continue
+                if used.get(d2, 0) + session_min <= cap_of(d2):
+                    continue
+                if plan[tp2.name].count(d2) >= MAX_PER_TOPIC_PER_DAY:
+                    continue
+                for other in sorted({n for n, d in sessions
+                                     if d == d2 and n != tp2.name}):
+                    trial = {k: list(v) for k, v in plan.items()}
+                    trial[other].remove(d2)
+                    trial[tp2.name].append(d2)
+                    trial[tp2.name].sort()
+                    gain = scorer.score(trial) - current
+                    if gain > MIN_GAIN and (best is None
+                                            or gain > best[0] + MIN_GAIN):
+                        best = (gain, ("displace", other, d2,
+                                       tp2.name))
+        if best is None:
+            return plan
+        _, action = best
+        if action[0] == "drop":
+            _, name, d = action
+            plan[name].remove(d)
+            used[d] -= session_min
+            if used[d] <= 0:
+                del used[d]
+        elif action[0] == "move":
+            _, name, d, name2, d2 = action
+            plan[name].remove(d)
+            used[d] -= session_min
+            if used[d] <= 0:
+                del used[d]
+            plan[name2].append(d2)
+            plan[name2].sort()
+            used[d2] = used.get(d2, 0) + session_min
+        else:
+            _, name, d, name2 = action
+            plan[name].remove(d)
+            plan[name2].append(d)
+            plan[name2].sort()
+            # Same day, same minutes: the per-day total is unchanged.
+        _add_best_full_loop(scorer, plan, used, horizon, daily_cap,
+                            session_min, rest, start_day, caps)
+    return plan
+
+
 def oracle_gap(topics, plan, horizon, session_min, rest_days,
-               start_day=0, as_of=None, model=None):
+               start_day=0, as_of=None, model=None, policy=None):
     """Reference oracle gap for a plan.
 
     The oracle is the sum over topics of the solo greedy objective:
@@ -886,13 +1475,18 @@ def oracle_gap(topics, plan, horizon, session_min, rest_days,
     it enumerates every feasible schedule instead of planning each
     topic alone.
     """
-    achieved = objective(topics, plan, as_of=as_of, model=model)
+    policy = _coerce_policy(policy)
+    achieved = objective(topics, plan, as_of=as_of, model=model,
+                         policy=policy)
     oracle = 0.0
     for tp in topics:
+        solo_policy = _scoped_policy(policy, [tp])
         solo = greedy([tp], horizon, daily_cap=10 ** 9,
                       session_min=session_min, rest_days=set(rest_days),
-                      start_day=start_day, as_of=as_of, model=model)
-        oracle += objective([tp], solo, as_of=as_of, model=model)
+                      start_day=start_day, as_of=as_of, model=model,
+                      policy=solo_policy)
+        oracle += objective([tp], solo, as_of=as_of, model=model,
+                            policy=solo_policy)
     return oracle, achieved, oracle - achieved
 
 
@@ -1052,7 +1646,7 @@ def _exact_candidate_days(topic, horizon, start_day, rest_days, caps,
 
 def exact_oracle(topics, horizon, daily_cap, session_min, rest_days,
                  start_day=0, as_of=None, model=None, caps=None,
-                 max_slots=MAX_EXACT_SLOTS):
+                 max_slots=MAX_EXACT_SLOTS, policy=None):
     """The true optimum over every feasible schedule, on a small domain.
 
     Enumerates all feasible schedules for the given topics under
@@ -1073,6 +1667,10 @@ def exact_oracle(topics, horizon, daily_cap, session_min, rest_days,
     contribution plus the best each remaining topic could ever
     contribute cannot beat the best plan found so far. The bound
     is an upper bound only, so pruning never drops a better plan.
+    That decomposition needs an additive objective, so the
+    min-readiness and lexicographic policies are refused here
+    with an error instead of an approximate answer: those
+    objectives score whole exams and do not split per topic.
 
     The domain is precisely bounded: at most `max_slots`
     (topic, day) pairs, and a search space (the product of the
@@ -1087,6 +1685,15 @@ def exact_oracle(topics, horizon, daily_cap, session_min, rest_days,
     """
     _validate_schedule_args(topics, horizon, daily_cap, session_min,
                             rest_days, start_day, as_of=as_of, caps=caps)
+    policy = _coerce_policy(policy)
+    _validate_policy_for_topics(policy, topics)
+    if not policy.is_additive:
+        raise ValueError(
+            f"exact oracle needs an additive objective, but the "
+            f"policy mode is {policy.mode!r}: min-readiness and "
+            "lexicographic objectives score whole exams and do not "
+            "split into per-topic contributions"
+        )
     if isinstance(max_slots, bool) or not isinstance(max_slots, int) \
             or max_slots <= 0:
         raise ValueError(
@@ -1095,6 +1702,9 @@ def exact_oracle(topics, horizon, daily_cap, session_min, rest_days,
         )
     started = time.monotonic()
     rest = set(rest_days or ())
+    weight_totals = (
+        _available_weight_totals(topics, as_of, model)
+        if policy.mode == "normalized" else None)
 
     def cap_of(day):
         return caps.get(day, daily_cap) if caps else daily_cap
@@ -1133,7 +1743,8 @@ def exact_oracle(topics, horizon, daily_cap, session_min, rest_days,
                     used[d] = c * session_min
             options.append((plan_days,
                             cache.contribution(tp, plan_days, as_of,
-                                               model),
+                                               model, policy,
+                                               weight_totals),
                             used))
             options_evaluated += 1
         topic_options.append(options)
@@ -1199,7 +1810,7 @@ def exact_oracle(topics, horizon, daily_cap, session_min, rest_days,
     # The reported optimum is recomputed through objective itself,
     # so it uses exactly the planner's scoring, not just the cache.
     optimal_objective = objective(topics, optimal_plan, as_of=as_of,
-                                  model=model)
+                                  model=model, policy=policy)
     feasible = any(optimal_plan[tp.name] for tp in ordered)
     return ExactOracleResult(
         optimal_plan=optimal_plan,
@@ -1217,7 +1828,7 @@ def exact_oracle(topics, horizon, daily_cap, session_min, rest_days,
 
 def compare_to_exact(topics, horizon, daily_cap, session_min, rest_days,
                      start_day=0, as_of=None, model=None, caps=None,
-                     max_slots=MAX_EXACT_SLOTS, plan=None):
+                     max_slots=MAX_EXACT_SLOTS, plan=None, policy=None):
     """Measure a plan against the exact small oracle.
 
     Runs the exact oracle on the given small domain and reports
@@ -1240,28 +1851,29 @@ def compare_to_exact(topics, horizon, daily_cap, session_min, rest_days,
     oracle = exact_oracle(topics, horizon, daily_cap, session_min,
                           rest_days, start_day=start_day,
                           as_of=effective_as_of, model=model, caps=caps,
-                          max_slots=max_slots)
+                          max_slots=max_slots, policy=policy)
     if plan is None:
         plan, _ = build_plan(topics, horizon, daily_cap, session_min,
                              rest_days, start_day=start_day,
                              as_of=effective_as_of, model=model,
-                             caps=caps)
+                             caps=caps, policy=policy)
         greedy_plan = greedy(topics, horizon, daily_cap, session_min,
                              rest_days, start_day=start_day,
                              as_of=effective_as_of, model=model,
-                             caps=caps)
+                             caps=caps, policy=policy)
     else:
         greedy_plan = greedy(topics, horizon, daily_cap, session_min,
                              rest_days, start_day=start_day,
                              as_of=effective_as_of, model=model,
-                             caps=caps)
+                             caps=caps, policy=policy)
     plan = {tp.name: sorted(plan.get(tp.name, [])) for tp in topics}
     greedy_plan = {tp.name: sorted(greedy_plan.get(tp.name, []))
                    for tp in topics}
     plan_objective = objective(topics, plan, as_of=effective_as_of,
-                               model=model)
+                               model=model, policy=policy)
     greedy_objective = objective(topics, greedy_plan,
-                                 as_of=effective_as_of, model=model)
+                                 as_of=effective_as_of, model=model,
+                                 policy=policy)
     optimal = oracle.optimal_objective
     absolute_gap = optimal - plan_objective
     greedy_absolute_gap = optimal - greedy_objective
@@ -1310,6 +1922,7 @@ def greedy(
     as_of: int | None = None,
     model=None,
     caps: dict[int, int] | None = None,
+    policy=None,
 ) -> dict[str, list[int]]:
     """Greedily add the highest marginal gain session until none helps.
 
@@ -1318,12 +1931,19 @@ def greedy(
     trajectory cache instead of a full objective recompute. Selection
     order and tie-breaking are unchanged, so the plan is identical to
     the full-recompute version. `caps` optionally overrides the daily
-    cap per day (used by what-if replanning).
+    cap per day (used by what-if replanning). `policy` selects the
+    objective; the fairness modes score whole exams, so they run
+    the full-recompute search instead of the delta-scored one.
     """
     _validate_schedule_args(topics, horizon, daily_cap, session_min,
                             rest_days, start_day, as_of=as_of, caps=caps)
+    policy = _coerce_policy(policy)
+    if not policy.is_additive:
+        return _greedy_full(topics, horizon, daily_cap, session_min,
+                            set(rest_days), start_day, as_of=as_of,
+                            model=model, policy=policy, caps=caps)
     run = _SearchRun(topics, as_of=as_of, model=model,
-                     session_min=session_min)
+                     session_min=session_min, policy=policy)
     _add_best_loop(run, horizon, daily_cap, session_min, set(rest_days),
                    start_day, caps)
     return run.plan
@@ -1341,13 +1961,16 @@ def local_search(
     caps: dict[int, int] | None = None,
     as_of: int | None = None,
     model=None,
+    policy=None,
 ) -> dict[str, list[int]]:
     """Best improvement moves until convergence. Deterministic.
 
     Delta-evaluated: a drop or move changes only the involved
     topics' contributions. After each accepted relocation the freed
     capacity is refilled by deterministic re-augmentation, so a move
-    never leaves usable minutes empty.
+    never leaves usable minutes empty. `policy` selects the
+    objective; the fairness modes score whole exams, so they run
+    the full-recompute search instead of the delta-scored one.
     """
     _validate_schedule_args(topics, horizon, daily_cap, session_min,
                             rest_days, start_day, as_of=as_of, caps=caps,
@@ -1360,63 +1983,37 @@ def local_search(
                     f"planned day for topic {name!r} must be 0 or later, "
                     f"got {dv}"
                 )
+    policy = _coerce_policy(policy)
+    if not policy.is_additive:
+        return _local_search_full(topics, plan, horizon, daily_cap,
+                                  session_min, set(rest_days),
+                                  start_day, max_passes, caps,
+                                  as_of=as_of, model=model, policy=policy)
     run = _SearchRun(topics, plan=plan, as_of=as_of, model=model,
-                     session_min=session_min)
+                     session_min=session_min, policy=policy)
     _local_search_loop(run, horizon, daily_cap, session_min,
                        set(rest_days), start_day, max_passes, caps)
     return run.plan
 
 
-def build_plan(
-    topics: list[PlanTopic],
-    horizon: int,
-    daily_cap: int,
-    session_min: int,
-    rest_days: set[int] | None = None,
-    start_day: int = 0,
-    seed: int = 0,
-    as_of: int | None = None,
-    model=None,
-    stats: dict | None = None,
-    caps: dict[int, int] | None = None,
-) -> tuple[dict[str, list[int]], float]:
-    """Greedy allocation followed by local search.
+def _build_plan_additive(topics, horizon, daily_cap, session_min, rest,
+                         start_day, as_of, model, policy, stats, caps):
+    """Greedy plus local search plus exchange, for additive policies.
 
-    Returns (plan, objective value). Deterministic for a given seed;
-    the seed is accepted for interface stability and the algorithm uses
-    no randomness. After local search, a bounded two-session exchange
-    phase runs when the oracle gap justifies it, followed by a settle
-    pass of local search plus re-augmentation. `stats`, when given,
-    is filled with the run's cache counters, evaluation counts, the
-    oracle gap, and the exchange rounds applied.
-
-    `caps`, when given, maps day -> daily minutes for that day and
-    overrides `daily_cap` on those days (the what-if path). Every
-    phase of the search, greedy, local search, exchange, and settle,
-    runs under the same caps, so a what-if plan and the standard plan
-    are built by the same pipeline.
-
-    The objective is evaluated as of `as_of` (default: `start_day`,
-    the day planning starts): only exams still in the future at that
-    day participate, so replanning never counts or chases a past
-    exam's contribution. `model` selects the memory model; with none
-    given each topic's own model applies, else the default.
+    The pipeline `build_plan` has always run, now under the given
+    policy's per-topic shares. Returns the plan; `stats`, when
+    given, is filled with the run's cache counters, evaluation
+    counts, the oracle gap, and the exchange rounds applied.
     """
-    _ = seed
-    _validate_schedule_args(topics, horizon, daily_cap, session_min,
-                            rest_days, start_day, as_of=as_of)
-    rest = set(rest_days or ())
-    if as_of is None:
-        as_of = start_day
     run = _SearchRun(topics, as_of=as_of, model=model,
-                     session_min=session_min)
+                     session_min=session_min, policy=policy)
     _add_best_loop(run, horizon, daily_cap, session_min, rest, start_day,
                    caps=caps)
     _local_search_loop(run, horizon, daily_cap, session_min, rest,
                        start_day, caps=caps)
     oracle, achieved, gap = oracle_gap(
         topics, run.plan, horizon, session_min, rest, start_day,
-        as_of=as_of, model=model)
+        as_of=as_of, model=model, policy=policy)
     exchanged = (0, 0)
     if oracle > 0 and gap / oracle > EXCHANGE_GAP_THRESHOLD:
         exchanged = _exchange_search(run)
@@ -1439,7 +2036,245 @@ def build_plan(
             "exchange_rounds": exchanged[0],
             "exchange_swaps": exchanged[1],
         })
-    return run.plan, objective(topics, run.plan, as_of=as_of, model=model)
+    return run.plan
+
+
+def _floor_status(topics, plan, as_of, model):
+    """(lowest readiness, every exam readable) for a plan.
+
+    Readiness is policy-free, so one scorer-free read serves every
+    policy. An unreadable exam counts as zero readiness: it cannot
+    be shown to meet a floor.
+    """
+    readiness = _exam_readiness_values(topics, plan, as_of=as_of,
+                                       model=model)
+    values = [v if v is not None else 0.0
+              for v in readiness.values()]
+    lowest = min(values) if values else 0.0
+    return lowest, all(v is not None for v in readiness.values())
+
+
+def _apply_fairness_floor(topics, plan, horizon, daily_cap, session_min,
+                          rest, start_day, as_of, model, policy, caps):
+    """Boost the weakest exam until the floor is met, or report it.
+
+    With an additive policy and a fairness floor, the plan is
+    rebuilt with the weakest exam's priority doubled, round after
+    round, until every exam's readiness reaches the floor or the
+    round cap is hit. The best plan seen (by lowest readiness) is
+    kept, so an unreachable floor still returns the fairest plan
+    found instead of the last attempt. Returns (plan, floor_stats).
+    """
+    floor = policy.fairness_floor
+    lowest, readable = _floor_status(topics, plan, as_of, model)
+    rounds = 0
+    best_plan, best_lowest, best_readable = plan, lowest, readable
+    effective = policy
+    while (best_lowest < floor - 1e-12
+           and rounds < MAX_FLOOR_ROUNDS):
+        readiness = _exam_readiness_values(topics, best_plan, as_of=as_of,
+                                           model=model)
+        weakest = min(
+            readiness,
+            key=lambda e: (readiness[e]
+                           if readiness[e] is not None else 0.0, e))
+        effective = effective.with_priority(
+            weakest, effective.priority(weakest) * 2.0)
+        candidate = _build_plan_additive(
+            topics, horizon, daily_cap, session_min, rest, start_day,
+            as_of, model, effective, None, caps)
+        rounds += 1
+        cand_lowest, cand_readable = _floor_status(
+            topics, candidate, as_of, model)
+        if cand_lowest > best_lowest + 1e-12:
+            best_plan, best_lowest, best_readable = (
+                candidate, cand_lowest, cand_readable)
+        if best_lowest >= floor - 1e-12:
+            break
+    return best_plan, {
+        "fairness_floor": floor,
+        "floor_met": bool(best_readable
+                          and best_lowest >= floor - 1e-9),
+        "floor_rounds": rounds,
+        "min_readiness": best_lowest,
+    }
+
+
+def build_plan(
+    topics: list[PlanTopic],
+    horizon: int,
+    daily_cap: int,
+    session_min: int,
+    rest_days: set[int] | None = None,
+    start_day: int = 0,
+    seed: int = 0,
+    as_of: int | None = None,
+    model=None,
+    stats: dict | None = None,
+    caps: dict[int, int] | None = None,
+    policy=None,
+) -> tuple[dict[str, list[int]], float]:
+    """Greedy allocation followed by local search.
+
+    Returns (plan, objective value). Deterministic for a given seed;
+    the seed is accepted for interface stability and the algorithm uses
+    no randomness. After local search, a bounded two-session exchange
+    phase runs when the oracle gap justifies it, followed by a settle
+    pass of local search plus re-augmentation. `stats`, when given,
+    is filled with the run's cache counters, evaluation counts, the
+    oracle gap, the exchange rounds applied, and the fairness-floor
+    outcome (lowest readiness, whether the floor was met, and how
+    many boost rounds ran).
+
+    `caps`, when given, maps day -> daily minutes for that day and
+    overrides `daily_cap` on those days (the what-if path). Every
+    phase of the search, greedy, local search, exchange, and settle,
+    runs under the same caps, so a what-if plan and the standard plan
+    are built by the same pipeline.
+
+    The objective is evaluated as of `as_of` (default: `start_day`,
+    the day planning starts): only exams still in the future at that
+    day participate, so replanning never counts or chases a past
+    exam's contribution. `model` selects the memory model; with none
+    given each topic's own model applies, else the default.
+
+    `policy` selects the objective (legacy by default, so existing
+    callers change nothing). The additive modes run the pipeline
+    above under the policy's per-topic shares; with a fairness
+    floor the weakest exam's priority is doubled round after round
+    until the floor is met or the round cap is hit. The fairness
+    modes run a full-recompute greedy plus local search instead
+    (their objective scores whole exams), skip the exchange phase,
+    and report the floor as met or not without boosting, since
+    they already maximize the weakest exam.
+    """
+    _ = seed
+    _validate_schedule_args(topics, horizon, daily_cap, session_min,
+                            rest_days, start_day, as_of=as_of)
+    policy = _coerce_policy(policy)
+    _validate_policy_for_topics(policy, topics)
+    rest = set(rest_days or ())
+    if as_of is None:
+        as_of = start_day
+    if not policy.is_additive:
+        plan = _greedy_full(topics, horizon, daily_cap, session_min,
+                            rest, start_day, as_of=as_of, model=model,
+                            policy=policy, caps=caps)
+        plan = _local_search_full(topics, plan, horizon, daily_cap,
+                                  session_min, rest, start_day,
+                                  as_of=as_of, model=model, policy=policy,
+                                  caps=caps)
+        oracle, achieved, gap = oracle_gap(
+            topics, plan, horizon, session_min, rest, start_day,
+            as_of=as_of, model=model, policy=policy)
+        if stats is not None:
+            lowest, readable = _floor_status(topics, plan, as_of, model)
+            stats.update({
+                "cache_hits": None,
+                "cache_misses": None,
+                "cache_entries": None,
+                "evaluations": None,
+                "oracle": oracle,
+                "oracle_gap": gap,
+                "exchange_rounds": 0,
+                "exchange_swaps": 0,
+                "fairness_floor": policy.fairness_floor,
+                "floor_met": (
+                    None if policy.fairness_floor is None else bool(
+                        readable
+                        and lowest >= policy.fairness_floor - 1e-9)),
+                "floor_rounds": 0,
+                "min_readiness": lowest,
+            })
+        return plan, objective(topics, plan, as_of=as_of, model=model,
+                               policy=policy)
+    plan = _build_plan_additive(topics, horizon, daily_cap, session_min,
+                                rest, start_day, as_of, model, policy,
+                                stats, caps)
+    if policy.fairness_floor is not None:
+        plan, floor_stats = _apply_fairness_floor(
+            topics, plan, horizon, daily_cap, session_min, rest,
+            start_day, as_of, model, policy, caps)
+        if stats is not None:
+            stats.update(floor_stats)
+    elif stats is not None:
+        lowest, _ = _floor_status(topics, plan, as_of, model)
+        stats.update({
+            "fairness_floor": None,
+            "floor_met": None,
+            "floor_rounds": 0,
+            "min_readiness": lowest,
+        })
+    return plan, objective(topics, plan, as_of=as_of, model=model,
+                           policy=policy)
+
+
+def compare_policies(topics, horizon, daily_cap, session_min,
+                     rest_days, start_day=0, as_of=None, model=None,
+                     caps=None, policies=None, seed: int = 0) -> dict:
+    """Build the plan under each objective policy, same instance.
+
+    Every policy plans the same topics under the same caps and
+    start day, so the tradeoff is measured, not assumed. Each
+    entry reports the plan, the objective under its own policy,
+    per-exam readiness (the one scale every policy shares),
+    sessions per exam (a topic shared by several exams counts
+    toward each of them), and the plan's objective under every
+    policy in the comparison, so a plan can be judged by a
+    rival policy's lights too. With no `policies` given, all four
+    modes run with default priorities. Returns a plain dict with
+    `policies` (keyed by mode), `exams` (by day, then name), and
+    the effective `as_of` day. The `seed` is accepted for
+    interface stability; the search uses no randomness.
+    """
+    _ = seed
+    _validate_schedule_args(topics, horizon, daily_cap, session_min,
+                            rest_days, start_day, as_of=as_of, caps=caps)
+    if policies is None:
+        policies = [ObjectivePolicy.legacy(),
+                    ObjectivePolicy.normalized(),
+                    ObjectivePolicy(mode="min_readiness"),
+                    ObjectivePolicy(mode="lexicographic")]
+    policies = [_coerce_policy(p) for p in policies]
+    for pol in policies:
+        _validate_policy_for_topics(pol, topics)
+    effective_as_of = start_day if as_of is None else as_of
+    rest = set(rest_days or ())
+    entries: dict[str, dict] = {}
+    for pol in policies:
+        plan, value = build_plan(
+            topics, horizon, daily_cap, session_min, rest,
+            start_day=start_day, as_of=effective_as_of, model=model,
+            caps=caps, policy=pol)
+        plan = {tp.name: sorted(plan.get(tp.name, [])) for tp in topics}
+        readiness = exam_readiness(topics, plan,
+                                   as_of=effective_as_of, model=model)
+        sessions_per_exam: dict[str, int] = {}
+        for tp in topics:
+            for exam, _, _ in tp.bindings:
+                sessions_per_exam[exam] = (
+                    sessions_per_exam.get(exam, 0) + len(plan[tp.name]))
+        entries[pol.mode] = {
+            "policy": pol.to_dict(),
+            "mode": pol.mode,
+            "plan": plan,
+            "objective": value,
+            "readiness": readiness,
+            "sessions_per_exam": sessions_per_exam,
+            "objectives": {
+                other.mode: objective(
+                    topics, plan, as_of=effective_as_of, model=model,
+                    policy=other)
+                for other in policies
+            },
+        }
+    by_day: dict[str, int] = {}
+    for tp in topics:
+        for exam, _, day in tp.bindings:
+            by_day[exam] = min(day, by_day.get(exam, day))
+    exams = sorted(by_day, key=lambda e: (by_day[e], e))
+    return {"policies": entries, "exams": exams,
+            "as_of": effective_as_of}
 
 
 def to_schedule(

@@ -302,3 +302,46 @@ Pinned by: `tests/test_stage3_studyforge_a03.py`
 `test_save_state_leaves_no_temp_files`,
 `test_replay_reproduces_memory_state`,
 `test_old_state_without_event_fields_still_loads`).
+
+## 16. Objective policies and exam utility (new in A08)
+
+The planner objective is a versioned policy (`planner.ObjectivePolicy`,
+`src/studyforge/planner.py`), not a fixed sum. Legacy scores the
+original sum of weight times recall per binding and stays the default.
+Normalized scores J as the sum over exams of the exam priority times
+the per-exam normalized topic weights, so rescaling the weights inside
+one exam cannot change the plan while a declared exam priority can.
+Min-readiness scores the lowest per-exam readiness, and lexicographic
+scores the sorted readiness vector weakest first with normalized
+base-100 weights. A fairness floor rebuilds an additive plan with the
+weakest exam's priority doubled round after round until every exam
+reaches the floor, and reports honestly when the floor cannot be
+reached. The exact oracle refuses the non-additive policies instead
+of approximating them, since those objectives score whole exams and
+do not split into per-topic contributions.
+
+Per-exam readiness is the normalized weighted recall at the exam day,
+the one scale every policy shares (`planner.exam_readiness`). The
+policy is stored on the state's own versioned `objective_policy`
+record, priorities live on the per-exam config entries, and a state
+written before policies existed has neither and plans as legacy
+(`state.policy_from_state`, `state.new_state`). The fairness modes
+search by full recompute with displaced-add moves, since a greedy
+pass can spend the last useful day on a strong exam and leave a
+fast-forgetting exam no day that helps it. The min-readiness search
+scores the minimum plus a thousandth of total readiness so a single
+session has a gradient from an empty plan, while the reported
+objective stays the plain minimum.
+
+Pinned by: `tests/test_stage3_studyforge_08.py`
+(`test_legacy_objective_is_raw_weight_sum`,
+`test_normalized_objective_formula`,
+`test_within_exam_rescaling_keeps_normalized_allocation`,
+`test_exam_priority_changes_allocation`,
+`test_min_readiness_lifts_weakest_exam`,
+`test_lexicographic_lifts_weakest_exam`,
+`test_fairness_floor_keeps_weak_exam`,
+`test_unreachable_fairness_floor_reports_honestly`,
+`test_exact_oracle_refuses_non_additive_policy`,
+`test_new_state_stores_policy_and_old_state_migrates`,
+`test_compare_policies_same_instance`).

@@ -32,7 +32,10 @@ from .models import DEFAULT_MODEL, get_model
 from .planner import (
     MAX_PER_TOPIC_PER_DAY,
     MIN_GAIN,
+    OBJECTIVE_MODES,
     PlanTopic,
+    _available_weight_totals,
+    _coerce_policy,
     _validate_schedule_args,
     build_plan,
     objective,
@@ -72,16 +75,21 @@ def _counts_toward(exam_day: int, as_of) -> bool:
     return as_of is None or exam_day > as_of
 
 
-def _contributions(topics, plan, as_of, model):
+def _contributions(topics, plan, as_of, model, policy=None):
     """Per-topic and per-exam shares of the objective.
 
-    Each binding contributes weight times recall at its exam day,
-    exactly as `objective` scores it, so the two groupings sum to
-    the same total. A binding whose recall is unavailable
-    contributes zero and is marked unavailable instead of getting
-    an invented number; a binding at or before `as_of` is listed
-    with zero and marked as not counting toward the objective.
+    Each binding contributes its policy coefficient times recall at
+    its exam day, exactly as `objective` scores it, so the two
+    groupings sum to the same total: the raw weight for legacy,
+    the exam priority times the normalized weight for normalized.
+    A binding whose recall is unavailable contributes zero and is
+    marked unavailable instead of getting an invented number; a
+    binding at or before `as_of` is listed with zero and marked as
+    not counting toward the objective.
     """
+    policy = _coerce_policy(policy)
+    totals = (_available_weight_totals(topics, as_of, model)
+              if policy.mode == "normalized" else None)
     by_topic = []
     by_exam_map: dict[str, dict] = {}
     for tp in sorted(topics, key=lambda t: t.name):
@@ -92,12 +100,16 @@ def _contributions(topics, plan, as_of, model):
             counts = _counts_toward(exam_day, as_of)
             if recall is None or not counts:
                 contrib = 0.0
-            else:
+            elif policy.mode == "legacy":
                 contrib = weight * recall
+            else:
+                contrib = (policy.priority(exam) * weight
+                           / totals[exam] * recall)
             total += contrib
             rows.append({
                 "exam": exam,
                 "weight": weight,
+                "priority": policy.priority(exam),
                 "exam_day": exam_day,
                 "recall": recall,
                 "contribution": contrib,
@@ -115,6 +127,7 @@ def _contributions(topics, plan, as_of, model):
             entry["topics"].append({
                 "topic": tp.name,
                 "weight": weight,
+                "priority": policy.priority(exam),
                 "recall": recall,
                 "contribution": contrib,
                 "unavailable": recall is None,
@@ -177,7 +190,7 @@ def _binding(topics, plan, horizon, daily_cap, session_min, rest_days,
 
 
 def _marginal(topics, plan, horizon, daily_cap, session_min, rest_days,
-              start_day, as_of, model, caps):
+              start_day, as_of, model, caps, policy=None):
     """Marginal value of the last accepted and first rejected sessions.
 
     The last accepted session is the planned session whose removal
@@ -189,7 +202,7 @@ def _marginal(topics, plan, horizon, daily_cap, session_min, rest_days,
     drop loss. Every value is a full objective recompute.
     """
     rest = set(rest_days or ())
-    J = objective(topics, plan, as_of=as_of, model=model)
+    J = objective(topics, plan, as_of=as_of, model=model, policy=policy)
 
     def cap_of(day):
         return caps.get(day, daily_cap) if caps else daily_cap
@@ -202,12 +215,14 @@ def _marginal(topics, plan, horizon, daily_cap, session_min, rest_days,
     def drop_loss(name, day):
         trial = {k: list(v) for k, v in plan.items()}
         trial[name].remove(day)
-        return J - objective(topics, trial, as_of=as_of, model=model)
+        return J - objective(topics, trial, as_of=as_of, model=model,
+                             policy=policy)
 
     def add_gain(name, day):
         trial = {k: list(v) for k, v in plan.items()}
         trial[name].append(day)
-        return objective(topics, trial, as_of=as_of, model=model) - J
+        return objective(topics, trial, as_of=as_of, model=model,
+                         policy=policy) - J
 
     # Last accepted: cheapest single session to drop.
     losses = []
@@ -351,7 +366,7 @@ def _perturbation_specs(topics, daily_cap, session_min):
 
 
 def _perturbations(topics, plan, horizon, daily_cap, session_min,
-                   rest_days, start_day, as_of, model, caps):
+                   rest_days, start_day, as_of, model, caps, policy=None):
     """Response to plus/minus parameter perturbations.
 
     For each parameter and direction, the fixed plan is rescored
@@ -362,7 +377,7 @@ def _perturbations(topics, plan, horizon, daily_cap, session_min,
     schedule itself matters once the parameter is known.
     """
     rest = set(rest_days or ())
-    J = objective(topics, plan, as_of=as_of, model=model)
+    J = objective(topics, plan, as_of=as_of, model=model, policy=policy)
 
     def cap_of(day):
         return caps.get(day, daily_cap) if caps else daily_cap
@@ -384,10 +399,12 @@ def _perturbations(topics, plan, horizon, daily_cap, session_min,
             pert_topics = _perturbed_topics(topics, (kind, key, factor))
             pert_cap = daily_cap
             pert_caps = caps
-        fixed = objective(pert_topics, plan, as_of=as_of, model=model)
+        fixed = objective(pert_topics, plan, as_of=as_of, model=model,
+                          policy=policy)
         new_plan, replanned = build_plan(
             pert_topics, horizon, pert_cap, session_min, rest,
-            start_day=start_day, as_of=as_of, model=model, caps=pert_caps)
+            start_day=start_day, as_of=as_of, model=model, caps=pert_caps,
+            policy=policy)
         results.append({
             "parameter": parameter,
             "direction": direction,
@@ -432,35 +449,48 @@ def _value_of_information(perturbations):
 
 def explain_plan(topics, plan, horizon, daily_cap, session_min,
                  rest_days, start_day=0, as_of=None, model=None,
-                 caps=None, perturbations=True) -> dict:
+                 caps=None, perturbations=True, policy=None) -> dict:
     """Explain one plan as plain data.
 
     `topics` is the plan's topic list, `plan` maps topic name to
     session days, and the scheduling parameters match the ones the
     plan was built with. With `perturbations` False the
     perturbation and value-of-information sections are empty and
-    the rest of the explanation is unchanged.
+    the rest of the explanation is unchanged. `policy` selects the
+    objective (legacy by default); the fairness modes are refused
+    here, because their objective scores whole exams and does not
+    split into per-topic contributions that could reconcile.
     """
     _validate_schedule_args(topics, horizon, daily_cap, session_min,
                             rest_days, start_day, as_of=as_of, caps=caps)
+    policy = _coerce_policy(policy)
+    if not policy.is_additive:
+        raise ValueError(
+            f"cannot explain a plan under objective mode "
+            f"{policy.mode!r}: min-readiness and lexicographic "
+            "objectives score whole exams and do not split into "
+            "per-topic contributions; explain the plan under the "
+            "legacy or normalized objective instead"
+        )
     plan = _normalize_plan(topics, plan)
-    J = objective(topics, plan, as_of=as_of, model=model)
-    by_topic, by_exam = _contributions(topics, plan, as_of, model)
+    J = objective(topics, plan, as_of=as_of, model=model, policy=policy)
+    by_topic, by_exam = _contributions(topics, plan, as_of, model, policy)
     sum_topic = sum(t["total"] for t in by_topic)
     sum_exam = sum(e["total"] for e in by_exam)
     error = max(abs(sum_topic - J), abs(sum_exam - J))
     binding = _binding(topics, plan, horizon, daily_cap, session_min,
                        rest_days, start_day, caps)
     marginal = _marginal(topics, plan, horizon, daily_cap, session_min,
-                         rest_days, start_day, as_of, model, caps)
+                         rest_days, start_day, as_of, model, caps, policy)
     pert = []
     if perturbations:
         pert = _perturbations(topics, plan, horizon, daily_cap,
                               session_min, rest_days, start_day, as_of,
-                              model, caps)
+                              model, caps, policy)
     return {
         "version": EXPLAIN_VERSION,
         "model": _model_version(topics, model),
+        "objective_policy": policy.to_dict(),
         "objective": J,
         "as_of": as_of,
         "start_day": start_day,
@@ -509,9 +539,9 @@ def explanation_to_json(explanation: dict) -> str:
 
 def explain_plan_json(topics, plan, horizon, daily_cap, session_min,
                       rest_days, start_day=0, as_of=None, model=None,
-                      caps=None, perturbations=True) -> str:
+                      caps=None, perturbations=True, policy=None) -> str:
     """`explain_plan` rendered as deterministic JSON."""
     return explanation_to_json(explain_plan(
         topics, plan, horizon, daily_cap, session_min, rest_days,
         start_day=start_day, as_of=as_of, model=model, caps=caps,
-        perturbations=perturbations))
+        perturbations=perturbations, policy=policy))
