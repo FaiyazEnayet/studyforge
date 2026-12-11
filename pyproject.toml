@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "studyforge"
-version = "0.1.0"
+version = "1.2.0"
 description = "Exam study scheduling under a forgetting curve"
 readme = "README.md"
 license = { text = "MIT" }
