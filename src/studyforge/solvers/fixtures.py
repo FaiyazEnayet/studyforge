@@ -12,9 +12,10 @@ brute-force oracle to enumerate exactly, which is what makes the
 gap-to-oracle matrix a measurement instead of an estimate.
 
 These fixtures are the solvable-size end of the competition.
-Larger instances, where no oracle exists and solvers compete on
-objective at a matched expansion budget with runtime and peak
-memory reported, join when the stronger solvers do.
+`larger_instances` below holds the other end: fixed instances
+past the oracle bound, where no optimum exists and solvers
+compete on objective at a matched expansion budget with runtime
+and peak memory reported.
 """
 from __future__ import annotations
 
@@ -82,5 +83,111 @@ def competition_fixtures() -> list:
             ),
             horizon=5, daily_cap=50, session_min=25,
             rest_days=frozenset({1}),
+        ),
+    ]
+
+
+def larger_instances() -> list:
+    """Fixed larger instances for matched-budget competition.
+
+    These sit past the oracle bound, so no optimum exists for
+    them and no gap is claimed: solvers compete on objective at
+    the planner's own expansion budget, with runtime and peak
+    memory reported. Every instance is a literal with shared
+    deadlines and topics bound to two exams, the shapes where a
+    single greedy pass and one local optimum can stall. The
+    adversarial instance rest days fall on both exam eves, so
+    the last usable day before each deadline is contested by
+    every topic at once.
+    """
+    return [
+        SolverInstance(
+            name="larger_adversarial_shared_deadlines",
+            topics=(
+                PlanTopic("T00", [("E2", 0.73, 14)], S=2.99,
+                          last_review=None),
+                PlanTopic("T01", [("E2", 0.68, 14)], S=3.89,
+                          last_review=None),
+                PlanTopic("T02", [("E2", 1.0, 14)], S=3.17,
+                          last_review=None),
+                PlanTopic("T03", [("E1", 1.3, 7), ("E2", 0.37, 14)],
+                          S=2.09, last_review=None),
+                PlanTopic("T04", [("E1", 1.46, 7)], S=3.63,
+                          last_review=None),
+                PlanTopic("T05", [("E2", 1.59, 14)], S=0.63,
+                          last_review=None),
+                PlanTopic("T06", [("E2", 0.94, 14)], S=2.55,
+                          last_review=None),
+                PlanTopic("T07", [("E2", 0.59, 14)], S=1.34,
+                          last_review=None),
+                PlanTopic("T08", [("E1", 0.95, 7), ("E2", 0.91, 14)],
+                          S=3.31, last_review=None),
+                PlanTopic("T09", [("E2", 1.02, 14)], S=3.87,
+                          last_review=None),
+            ),
+            horizon=14, daily_cap=50, session_min=25,
+            rest_days=frozenset({6, 13}),
+        ),
+        SolverInstance(
+            name="larger_tight_shared_deadlines",
+            topics=(
+                PlanTopic("Algebra", [("Midterm", 1.2, 7),
+                                      ("Final", 0.6, 14)],
+                          S=1.4, last_review=None),
+                PlanTopic("Biology", [("Midterm", 0.9, 7)],
+                          S=0.7, last_review=None),
+                PlanTopic("Chemistry", [("Final", 1.3, 14)],
+                          S=2.2, last_review=None),
+                PlanTopic("Databases", [("Final", 0.8, 14)],
+                          S=3.1, last_review=None),
+                PlanTopic("Economics", [("Midterm", 1.0, 7),
+                                        ("Final", 0.5, 14)],
+                          S=1.8, last_review=None),
+                PlanTopic("French", [("Final", 0.7, 14)],
+                          S=0.9, last_review=None),
+                PlanTopic("Geometry", [("Midterm", 1.1, 7)],
+                          S=2.6, last_review=None),
+                PlanTopic("History", [("Final", 0.6, 14)],
+                          S=1.1, last_review=None),
+                PlanTopic("Logic", [("Midterm", 0.8, 7),
+                                    ("Final", 0.9, 14)],
+                          S=0.6, last_review=None),
+                PlanTopic("Mechanics", [("Final", 1.4, 14)],
+                          S=1.6, last_review=None),
+                PlanTopic("Networks", [("Final", 0.9, 14)],
+                          S=2.9, last_review=None),
+                PlanTopic("Optics", [("Midterm", 0.7, 7)],
+                          S=1.3, last_review=None),
+            ),
+            horizon=14, daily_cap=50, session_min=25,
+            rest_days=frozenset({3, 10}),
+        ),
+        SolverInstance(
+            name="larger_long_horizon",
+            topics=(
+                PlanTopic("Analysis", [("Midterm", 1.1, 10),
+                                       ("Final", 0.8, 21)],
+                          S=1.9, last_review=None),
+                PlanTopic("Botany", [("Final", 0.8, 21)],
+                          S=0.8, last_review=None),
+                PlanTopic("Calculus", [("Midterm", 1.3, 10),
+                                       ("Final", 0.6, 21)],
+                          S=2.4, last_review=None),
+                PlanTopic("Dynamics", [("Final", 1.2, 21)],
+                          S=1.2, last_review=None),
+                PlanTopic("Ethics", [("Midterm", 0.7, 10)],
+                          S=3.0, last_review=None),
+                PlanTopic("Fluids", [("Final", 1.0, 21)],
+                          S=0.6, last_review=None),
+                PlanTopic("Genetics", [("Final", 0.9, 21)],
+                          S=1.7, last_review=None),
+                PlanTopic("Harmonics", [("Midterm", 0.9, 10),
+                                        ("Final", 0.7, 21)],
+                          S=2.1, last_review=None),
+                PlanTopic("Immunology", [("Final", 1.1, 21)],
+                          S=1.0, last_review=None),
+            ),
+            horizon=21, daily_cap=75, session_min=25,
+            rest_days=frozenset({7, 14}),
         ),
     ]
