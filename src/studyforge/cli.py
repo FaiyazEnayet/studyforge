@@ -17,13 +17,18 @@ from .activities import (
     apply_activity,
 )
 from .explain import explain_plan, explanation_to_json
-from .memory import TopicState, fit_stability, initial_stability
+from .memory import TopicState, initial_stability
 from .models import DEFAULT_MODEL, get_model, get_model_by_version, list_models
 from .planner import (
     PlanTopic,
     build_plan,
     compare_policies,
     to_schedule,
+)
+from .replan import (
+    context_snapshot,
+    plan_diff_to_json,
+    receding_horizon_replan,
 )
 
 
@@ -296,6 +301,10 @@ def cmd_plan(args: argparse.Namespace) -> None:
     _store_plan(state, sched)
     state["model_version"] = model.version
     _store_policy(state, policy)
+    # Snapshot the context this plan was built under, so the first
+    # replan can attribute its changes factor by factor.
+    state["replan_context"] = context_snapshot(
+        state, 0, policy=policy, model_version=model.version)
     st.save_state(state, args.state)
     n_sessions = sum(len(v) for v in plan.values())
     print(f"Study plan: {n_sessions} sessions, objective {obj:.3f}")
@@ -311,56 +320,65 @@ def cmd_log(args: argparse.Namespace) -> None:
     tid = _resolve_topic(state, args.topic)
     if args.recall is not None and not 0.0 <= args.recall <= 1.0:
         raise SystemExit("--recall must be between 0 and 1")
+    if args.minutes <= 0:
+        raise SystemExit(
+            f"--minutes must be greater than 0, got {args.minutes}")
     today = args.day if args.day is not None else st.day0_today(state)
+    if today < 0:
+        raise SystemExit(
+            f"--day must be 0 or later, got {today}; days count "
+            "forward from day 0"
+        )
     t = state["topics"][tid]
     prev_last = t["last_review"]
-    ts = TopicState(
-        name=tid,
-        difficulty=t["difficulty"],
-        S=t["S"],
-        last_review=t["last_review"],
-    )
-    old_S = ts.S
-    # What the session was. An explicit --activity wins; an observed
-    # recall means a retrieval was attempted; otherwise a first
-    # session is acquisition (learn) and a later one is a retrieval
-    # attempt whose outcome was not recorded.
-    if args.activity is not None:
-        kind = args.activity
-    elif args.recall is not None or prev_last is not None:
-        kind = "retrieval"
-    else:
-        kind = "learn"
-    activity = Activity(
-        kind=kind,
-        day=today,
-        minutes=args.minutes,
-        correctness=args.recall,
-        item=args.item,
-        assistance=args.assistance,
-        feedback=args.feedback,
-    )
+    old_S = (t["S"] if t["S"] is not None
+             else initial_stability(t["difficulty"]))
+    prior_entries = [h for h in state["history"]
+                     if h.get("topic") == tid]
+    # A topic whose stored memory no ID-keyed event covers (a
+    # migrated legacy state) keeps that stored base: the new event
+    # applies on top of it. Backfilling before that base cannot be
+    # reconstructed from the ledger, so it is refused plainly
+    # instead of guessed.
+    legacy_base = not prior_entries and (
+        prev_last is not None or t["S"] is not None)
+    if legacy_base and prev_last is not None and today < prev_last:
+        raise SystemExit(
+            f"cannot backfill {t['name']} on day {today}: the stored "
+            f"memory already includes a review on day {prev_last} "
+            "that no logged event covers, so the earlier state "
+            "cannot be reconstructed. Log it on or after day "
+            f"{prev_last}, or rebuild the state with `plan --reset`."
+        )
+    explicit = args.activity is not None
     # A log command that exactly repeats an observation already
     # recorded is refused instead of counting the minutes twice.
     # The check runs before anything is applied, so a refused log
     # leaves the state exactly as it was. The comparison uses the
     # command's own inputs, not the derived activity kind: the kind
-    # depends on the state at log time (a first log derives "learn",
-    # the same command rerun derives "retrieval"), so it cannot
-    # identify the command. An explicit --activity flag is part of
-    # the command and is compared when one was given. A genuinely
-    # repeated session on the same day is indistinguishable from a
-    # double-invoked command, so log the two as one session with
-    # the combined minutes.
+    # depends on the event's position in the replay (a first log
+    # derives "learn", the same command rerun derives
+    # "retrieval"), so it cannot identify the command. An explicit
+    # --activity flag is part of the command and is compared
+    # against the recorded event's effective kind when one was
+    # given. A genuinely repeated session on the same day is
+    # indistinguishable from a double-invoked command, so log the
+    # two as one session with the combined minutes.
+    effective_kinds = {}
+    if prior_entries:
+        for record in st.replay_topic_events(state, tid)["trace"]:
+            if record["event_id"] is not None:
+                effective_kinds[record["event_id"]] = record["activity"]
     for h in state["history"]:
+        recorded_kind = effective_kinds.get(h.get("event_id"),
+                                            h.get("activity"))
         if (h.get("day") == today and h.get("topic") == tid
                 and h.get("minutes") == args.minutes
                 and h.get("recall") == args.recall
                 and h.get("item") == args.item
                 and h.get("assistance") == args.assistance
                 and h.get("feedback") == args.feedback
-                and (args.activity is None
-                     or h.get("activity") == args.activity)):
+                and (not explicit or recorded_kind == args.activity)):
             raise SystemExit(
                 f"an identical session for {t['name']} on day {today} "
                 f"({args.minutes} min) is already logged; refusing to "
@@ -368,63 +386,92 @@ def cmd_log(args: argparse.Namespace) -> None:
                 "If two sessions really happened, log them as one "
                 "session with the combined minutes."
             )
-    result = apply_activity(ts, activity)
-    t["S"] = ts.S
-    t["last_review"] = ts.last_review
-    # The interval is a property of the log, not of the memory state:
-    # days since the topic's previous logged event. A failed retrieval
-    # or an unknown outcome does not advance last_review, but the
-    # next recall is still observed that many days after the previous
-    # engagement, so the pair stays usable for fitting. With no prior
-    # logged event for this topic, fall back to the stored last review
-    # (a migrated legacy state, whose history names topics by display
+    # The interval is a property of the event order, not of the
+    # recording order: days since the topic's previous event in
+    # event order. A backfilled event measures from its event-order
+    # predecessor, and replay recomputes every later interval, so
+    # the stored value is a record, never the fit's input. With no
+    # prior ID-keyed event, fall back to the stored last review (a
+    # migrated legacy state, whose history names topics by display
     # name instead of ID).
-    prev_event_day: int | None = None
-    for h in state["history"]:
-        if h.get("topic") == tid:
-            prev_event_day = int(h["day"])
-    if prev_event_day is not None:
-        interval = today - prev_event_day
+    predecessor_days = [int(h["day"]) for h in prior_entries
+                        if int(h["day"]) <= today]
+    if predecessor_days:
+        interval = today - max(predecessor_days)
+    elif prev_last is not None and prev_last <= today:
+        interval = today - prev_last
     else:
-        interval = None if prev_last is None else today - prev_last
-    # Every observation carries a stable identity: an immutable event
-    # ID, the date the session happened, and the time it was
-    # recorded. Logging also reconciles the plan: the planned session
-    # for this day and topic is marked completed with the planned
-    # minutes against the logged minutes.
+        interval = None
+    # Every observation carries a stable identity: an immutable
+    # event ID, the date the session happened, and the time it was
+    # recorded. The ledger appends in recording order and is never
+    # rewritten; a backfilled event simply lands at the end and
+    # replay sorts it into event order. Whether the activity kind
+    # was chosen or derived is recorded, because a derived kind
+    # must be re-derived at the event's replay position when an
+    # earlier event is backfilled later. Logging also reconciles
+    # the plan: the planned session for this day and topic is
+    # marked completed with the planned minutes against the logged
+    # minutes.
     entry = {
         "event_id": uuid.uuid4().hex,
         "event_at": _date_of(state, today),
         "recorded_at": datetime.now(timezone.utc).isoformat(),
         "day": today, "topic": tid, "minutes": args.minutes,
         "interval": interval, "recall": args.recall,
-        "activity": kind, "item": args.item,
+        "activity": args.activity, "activity_explicit": explicit,
+        "item": args.item,
         "assistance": args.assistance, "feedback": args.feedback,
     }
     reconciled = _reconcile_log(state, today, tid, args.minutes)
     if reconciled is not None:
         entry["session_id"], entry["planned_minutes"] = reconciled
     state["history"].append(entry)
-    # Refit this topic's personal stability from its logged history.
-    pairs = [(h.get("interval"), h.get("recall")) for h in state["history"]
-             if h["topic"] == tid]
-    n_pairs = sum(1 for iv, rc in pairs
-                  if iv is not None and rc is not None and iv > 0)
-    S_fit = fit_stability(pairs)
-    if S_fit is not None:
-        t["S"] = S_fit
-        t["S_source"] = "fitted"
+    if legacy_base:
+        # Apply on top of the stored base the ledger cannot cover.
+        if explicit:
+            kind = args.activity
+        elif args.recall is not None or prev_last is not None:
+            kind = "retrieval"
+        else:
+            kind = "learn"
+        ts = TopicState(name=tid, difficulty=t["difficulty"],
+                        S=t["S"], last_review=prev_last)
+        result = apply_activity(ts, Activity(
+            kind=kind, day=today, minutes=args.minutes,
+            correctness=args.recall, item=args.item,
+            assistance=args.assistance, feedback=args.feedback))
+        entry["activity"] = kind
+        t["S"] = ts.S
+        t["last_review"] = ts.last_review
+        outcome, label = result.outcome, result.label
+        S_fit, n_pairs = None, 0
+    else:
+        # Event-sourced update: the stored memory is whatever the
+        # full ledger replays to, so logging a backfilled event
+        # corrects the state exactly as logging on time would have,
+        # including the stability refit over recomputed intervals.
+        replayed = st.replay_topic_events(state, tid)
+        record = next(r for r in replayed["trace"]
+                      if r["event_id"] == entry["event_id"])
+        kind = record["activity"]
+        entry["activity"] = kind
+        t["S"] = replayed["S"]
+        t["last_review"] = replayed["last_review"]
+        t["S_source"] = replayed["S_source"]
+        outcome, label = record["outcome"], record["label"]
+        S_fit, n_pairs = replayed["S_fit"], replayed["n_fit_pairs"]
     st.save_state(state, args.state)
     print(f"Logged {args.minutes} min on {t['name']} (day {today}).")
     if args.recall is not None:
         print(f"Retrievability at review: {args.recall:.0%}. "
-              f"Stability: {old_S:.2f} -> {ts.S:.2f} days.")
-        if result.outcome == "failure":
+              f"Stability: {old_S:.2f} -> {t['S']:.2f} days.")
+        if outcome == "failure":
             print("Failed retrieval: no stability gain; the attempt is "
                   "logged for fitting.")
     else:
-        print(f"Activity {kind} ({result.label}): {result.outcome}. "
-              f"Stability: {old_S:.2f} -> {ts.S:.2f} days.")
+        print(f"Activity {kind} ({label}): {outcome}. "
+              f"Stability: {old_S:.2f} -> {t['S']:.2f} days.")
     if S_fit is not None:
         print(f"Fitted your personal stability from {n_pairs} recall "
               f"data points: {S_fit:.2f} days.")
@@ -486,41 +533,141 @@ def _diff_plans(old_sched: dict[int, list[tuple[str, int]]],
     return new_c, old_c  # added, removed
 
 
+def _parse_exam_weight_flag(flag):
+    """One --exam-weight EXAM:TOPIC=VALUE flag, or a clean refusal."""
+    if "=" not in flag or ":" not in flag.split("=", 1)[0]:
+        raise SystemExit(
+            f"--exam-weight needs EXAM:TOPIC=VALUE, got {flag!r}; "
+            "for example --exam-weight \"Midterm:Algebra=2\""
+        )
+    left, value = flag.rsplit("=", 1)
+    exam, topic = left.rsplit(":", 1)
+    try:
+        number = float(value)
+    except ValueError:
+        raise SystemExit(
+            f"--exam-weight value for {exam!r}/{topic!r} must be a "
+            f"number, got {value!r}"
+        )
+    if not number > 0 or number != number or number == float("inf"):
+        raise SystemExit(
+            f"--exam-weight value for {exam!r}/{topic!r} must be "
+            f"finite and greater than 0, got {value!r}"
+        )
+    return exam.strip(), topic.strip(), number
+
+
 def cmd_replan(args: argparse.Namespace) -> None:
     state = st.load_state(args.state)
     today = args.today if args.today is not None else st.day0_today(state)
+    if today < 0:
+        raise SystemExit(
+            f"--today must be 0 or later, got {today}; days count "
+            "forward from day 0"
+        )
     cfg = state["config"]
+    # Validate every override before changing anything, so a refused
+    # replan leaves the state file exactly as it was. Accepted
+    # overrides persist in the stored config, and the diff
+    # attributes their effect to the weight or availability stage.
+    weight_updates = []
+    for flag in getattr(args, "exam_weight", None) or []:
+        exam_name, topic_ref, value = _parse_exam_weight_flag(flag)
+        exam = next((ex for ex in cfg["exams"]
+                     if ex["name"] == exam_name), None)
+        if exam is None:
+            raise SystemExit(
+                f"unknown exam {exam_name!r} in --exam-weight; the "
+                f"exams are: {sorted(ex['name'] for ex in cfg['exams'])}"
+            )
+        tid = _resolve_topic(state, topic_ref)
+        binding = next((b for b in exam["topics"] if b["id"] == tid),
+                       None)
+        if binding is None:
+            raise SystemExit(
+                f"topic {topic_ref!r} is not bound to exam "
+                f"{exam_name!r} in --exam-weight"
+            )
+        weight_updates.append((binding, value))
+    daily_cap = getattr(args, "daily_cap", None)
+    if daily_cap is not None and daily_cap <= 0:
+        raise SystemExit(
+            f"--daily-cap must be greater than 0, got {daily_cap}")
+    for binding, value in weight_updates:
+        binding["weight"] = value
+    if daily_cap is not None:
+        cfg["daily_budget_minutes"] = daily_cap
+
     old_plan = state.get("plan", {})
-    old_sched = {
-        int(d): [(s["topic"], s["minutes"]) for s in sessions]
-        for d, sessions in old_plan.items()
-    }
     model = get_model(args.model) if args.model else None
     policy = _policy_from_args(args, state)
-    plan, obj, horizon = _rebuild(state, today, args.seed, model=model,
-                                  policy=policy)
+    # Receding horizon: replay the executed events up to today,
+    # lock the completed past, optimize only the remaining days.
+    # Skipped sessions are not events and never move memory;
+    # backfilled and unplanned study counts because it is.
+    result = receding_horizon_replan(state, today, policy=policy,
+                                     model=model)
+    plan, obj = result["plan"], result["objective"]
     sched = to_schedule(plan, cfg["session_minutes"])
     _store_plan(state, sched, today=today, previous=old_plan)
+    # Materialize the replayed memory, except where a future-dated
+    # event already covers the topic: the stored state then holds
+    # that later event too, and the ledger keeps it either way.
+    for tid, derived in result["memory"].items():
+        if any(h.get("topic") == tid and int(h.get("day", 0)) > today
+               for h in state.get("history", [])):
+            continue
+        topic = state["topics"][tid]
+        if topic["S"] is None and derived["last_review"] is None \
+                and derived["S_source"] == "default":
+            continue
+        topic["S"] = derived["S"]
+        topic["last_review"] = derived["last_review"]
+        topic["S_source"] = derived["S_source"]
     if model is not None:
         state["model_version"] = model.version
     _store_policy(state, policy)
+    state["replan_context"] = result["context"]
     st.save_state(state, args.state)
-    added, removed = _diff_plans(old_sched, sched, today)
+    diff = result["diff"]
+    if getattr(args, "diff_out", None):
+        with open(args.diff_out, "w") as f:
+            f.write(plan_diff_to_json(diff))
     n_sessions = sum(len(v) for v in plan.values())
     print(f"Replanned from day {today}: {n_sessions} sessions, "
           f"objective {obj:.3f}")
     print(f"Objective policy: {policy.mode}")
     print(f"Model: {_model_version(state)}")
-    if added:
+    if diff["added"]:
         print("Added sessions:")
-        for d, name, minutes in added:
-            print(f"  Day {d}: {",".join(_exams_of(state, name))} / {name}: {minutes} min")
-    if removed:
+        for item in diff["added"]:
+            print(f"  Day {item['day']}: "
+                  f"{','.join(_exams_of(state, item['topic']))} / "
+                  f"{item['topic']}: {item['minutes']} min")
+    if diff["removed"]:
         print("Removed sessions:")
-        for d, name, minutes in removed:
-            print(f"  Day {d}: {",".join(_exams_of(state, name))} / {name}: {minutes} min")
-    if not added and not removed:
+        for item in diff["removed"]:
+            print(f"  Day {item['day']}: "
+                  f"{','.join(_exams_of(state, item['topic']))} / "
+                  f"{item['topic']}: {item['minutes']} min")
+    if not diff["added"] and not diff["removed"]:
         print("No changes to the remaining plan.")
+    if diff["attribution"] == "unattributed":
+        print("Change attribution: unavailable for this state (no "
+              "previous replan context); the next replan attributes "
+              "its changes.")
+    else:
+        labels = {
+            "time-passing": "time passing",
+            "new-observation": "new observations",
+            "exam-weight-change": "exam weight changes",
+            "availability-change": "availability changes",
+        }
+        for stage in diff["stages"]:
+            if stage["added"] or stage["removed"]:
+                print(f"Due to {labels[stage['reason']]}: "
+                      f"+{len(stage['added'])} "
+                      f"-{len(stage['removed'])} sessions")
 
 
 def cmd_status(args: argparse.Namespace) -> None:
@@ -811,12 +958,26 @@ def build_parser() -> argparse.ArgumentParser:
                          "notes, a peek at the solution)")
     pl.set_defaults(func=cmd_log)
 
-    pr = sub.add_parser("replan", help="rebuild the plan from today")
+    pr = sub.add_parser("replan", help="rebuild the remaining plan "
+                                       "from what actually happened")
     pr.add_argument("--today", type=int, default=None)
     pr.add_argument("--seed", type=int, default=0)
     pr.add_argument("--model", choices=list_models(), default=None,
                     help="memory model for planning (default: the "
                          "model stored on the state)")
+    pr.add_argument("--exam-weight", action="append", default=None,
+                    metavar="EXAM:TOPIC=VALUE",
+                    help="new weight for one exam topic, e.g. "
+                         "--exam-weight \"Midterm:Algebra=2\" "
+                         "(repeatable, persists in the state)")
+    pr.add_argument("--daily-cap", type=int, default=None,
+                    help="new daily study budget in minutes "
+                         "(persists in the state)")
+    pr.add_argument("--diff-out", default=None,
+                    help="write the deterministic plan diff JSON, "
+                         "with each change attributed to time "
+                         "passing, a new observation, an exam "
+                         "weight change, or an availability change")
     _add_objective_flags(pr)
     pr.set_defaults(func=cmd_replan)
 

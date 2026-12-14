@@ -694,7 +694,6 @@ def validate_state(state: dict) -> dict:
         raise ValueError(
             f"history in state must be a list, got {type(history).__name__}"
         )
-    last_day_by_topic: dict[str, int] = {}
     seen_event_ids: set[str] = set()
     for i, h in enumerate(history):
         if not isinstance(h, dict):
@@ -733,16 +732,11 @@ def validate_state(state: dict) -> dict:
                     f"history entry {i} in state has interval {iv}; "
                     "intervals must be 0 or later"
                 )
-        topic = h.get("topic")
-        if topic is not None:
-            prev = last_day_by_topic.get(topic)
-            if prev is not None and day < prev:
-                raise ValueError(
-                    f"history for topic {topic!r}: review on day {day} "
-                    f"comes before the previous review on day {prev}; "
-                    "history entries must be in day order"
-                )
-            last_day_by_topic[topic] = day
+        # The ledger is append-only in recording order, so a
+        # backfilled event (recorded late, dated earlier) sits after
+        # later-dated entries. That is valid: replay sorts events
+        # into event order, and no entry is ever rewritten or
+        # dropped to make the stored order chronological.
         # Typed activity fields (A07): optional on old entries, and
         # validated when present. A logged activity names its kind,
         # its item novelty, and whether assistance or feedback was
@@ -761,7 +755,7 @@ def validate_state(state: dict) -> dict:
                 f"history entry {i} in state has item {item!r}; "
                 f"mark a new problem 'novel' and a repeat 'repeated'"
             )
-        for flag in ("assistance", "feedback"):
+        for flag in ("assistance", "feedback", "activity_explicit"):
             flag_v = h.get(flag)
             if flag_v is not None and not isinstance(flag_v, bool):
                 raise ValueError(
@@ -1099,61 +1093,193 @@ def readiness(state: dict, today: int) -> dict[str, dict]:
     return out
 
 
-def replay_history(state: dict) -> dict[str, dict]:
-    """Rebuild each topic's memory state from its logged history.
+# Canonical replay order for same-day events. The ledger stores the
+# day an event happened, not a time of day, so same-day events have
+# no recorded order to preserve: acquisition replays before the
+# retrieval family, and feedback last. Together with the content
+# tie-breakers in _event_sort_key this makes replay a function of
+# the event set alone, so a backfilled event replays exactly as if
+# it had been logged on time, whatever order the ledger stored.
+_ACTIVITY_RANK = {
+    "learn": 0,
+    "worked-example": 0,
+    "retrieval": 1,
+    "explain": 1,
+    "practice-problem": 1,
+    "feedback": 2,
+}
 
-    For every topic, the ID-keyed history entries replay in day order
-    through the same update rule `log` uses (one Activity per entry,
-    then a stability refit over the entries' interval/recall pairs),
-    so the rebuilt (S, last_review, S_source) is the stored state
-    when the history is complete. Entries that name a topic by
-    display name (migrated legacy states) cannot be attributed to
-    one topic and are skipped, so replay of such a state covers only
-    its ID-keyed events. Entries that cannot form an activity (a
-    non-positive session length, an unknown kind) are skipped too.
+
+def _event_sort_key(entry: dict) -> tuple:
+    """Canonical event-order key for one history entry.
+
+    Day first, then the activity family, then the event content.
+    The event ID is only the final tie-breaker between events whose
+    content is identical, where the order cannot change the result.
+    Recording time and stored position never participate, so the
+    same events replay identically however they were logged.
+    """
+    kind = entry.get("activity")
+    if entry.get("activity_explicit") is False or kind is None:
+        # A derived kind follows the outcome: an observed recall is
+        # a retrieval; no outcome on a fresh topic is acquisition.
+        rank = 1 if entry.get("recall") is not None else 0
+    else:
+        rank = _ACTIVITY_RANK.get(kind, 1)
+    recall = entry.get("recall")
+    return (
+        int(entry["day"]),
+        rank,
+        kind or "",
+        int(entry["minutes"]),
+        (0, float(recall)) if recall is not None else (1, 0.0),
+        entry.get("item") or "",
+        bool(entry.get("assistance", False)),
+        bool(entry.get("feedback", False)),
+        entry.get("event_id") or "",
+    )
+
+
+def _replayable_entries(state: dict, tid: str,
+                        as_of: int | None) -> list[dict]:
+    """One topic's ID-keyed events in canonical event order.
+
+    Only events dated on or before `as_of` are included when an
+    as-of day is given; later events stay in the ledger untouched
+    and simply do not inform the derived state yet. Entries that
+    cannot form an activity (a bad day, a non-positive session
+    length) are skipped, as are entries naming a topic by display
+    name (migrated legacy states), which cannot be attributed to
+    one topic.
+    """
+    entries = []
+    for h in state.get("history", []):
+        if not isinstance(h, dict) or h.get("topic") != tid:
+            continue
+        day = h.get("day")
+        minutes = h.get("minutes")
+        if (isinstance(day, bool) or not isinstance(day, int) or day < 0
+                or isinstance(minutes, bool)
+                or not isinstance(minutes, int) or minutes <= 0):
+            continue
+        if as_of is not None and day > as_of:
+            continue
+        entries.append(h)
+    return sorted(entries, key=_event_sort_key)
+
+
+def _check_as_of(as_of) -> int | None:
+    if as_of is None:
+        return None
+    if isinstance(as_of, bool) or not isinstance(as_of, int) or as_of < 0:
+        raise ValueError(
+            f"as_of must be a whole day offset of 0 or later, got "
+            f"{as_of!r}"
+        )
+    return as_of
+
+
+def replay_topic_events(state: dict, tid: str,
+                        as_of: int | None = None) -> dict:
+    """Replay one topic's events and report the derived memory.
+
+    Events replay in canonical event order (see _event_sort_key)
+    through the same update rule `log` uses, so a skipped planned
+    session, which is not an event, never moves memory, and a
+    backfilled event lands exactly where it would have landed if
+    logged on time. An entry whose kind was derived rather than
+    chosen (`activity_explicit` false, or a pre-A07 entry with no
+    kind) derives its kind at its replay position: retrieval when
+    a recall was observed or the topic was already established,
+    learn otherwise. Fit intervals are recomputed from event
+    order, never read from the stored entry, so backfilling an
+    earlier event corrects every later interval.
+
+    Returns the derived (S, last_review, S_source), the fitted
+    stability and usable pair count behind it, and a trace with
+    one record per replayed event (effective kind and outcome).
     The input state is never mutated.
     """
     from .activities import Activity, apply_activity
     from .memory import TopicState, fit_stability
 
+    as_of = _check_as_of(as_of)
+    t = state["topics"][tid]
+    ts = TopicState(name=t["name"], difficulty=t["difficulty"])
+    trace = []
+    pairs: list[tuple[int | None, float | None]] = []
+    prev_day: int | None = None
+    for h in _replayable_entries(state, tid, as_of):
+        kind = h.get("activity")
+        if h.get("activity_explicit") is False or kind is None:
+            kind = ("retrieval" if h.get("recall") is not None
+                    or ts.last_review is not None else "learn")
+        try:
+            activity = Activity(
+                kind=kind,
+                day=int(h["day"]),
+                minutes=int(h["minutes"]),
+                correctness=h.get("recall"),
+                item=h.get("item"),
+                assistance=bool(h.get("assistance", False)),
+                feedback=bool(h.get("feedback", False)),
+            )
+        except ValueError:
+            continue
+        result = apply_activity(ts, activity)
+        interval = None if prev_day is None else int(h["day"]) - prev_day
+        prev_day = int(h["day"])
+        pairs.append((interval, h.get("recall")))
+        trace.append({
+            "event_id": h.get("event_id"),
+            "day": int(h["day"]),
+            "activity": kind,
+            "outcome": result.outcome,
+            "label": result.label,
+            "interval": interval,
+        })
+    S_fit = fit_stability(pairs)
+    S_source = "default"
+    if S_fit is not None:
+        ts.S = S_fit
+        S_source = "fitted"
+    return {
+        "S": ts.S,
+        "last_review": ts.last_review,
+        "S_source": S_source,
+        "S_fit": S_fit,
+        "n_fit_pairs": sum(
+            1 for iv, rc in pairs
+            if iv is not None and rc is not None and iv > 0),
+        "trace": trace,
+    }
+
+
+def replay_history(state: dict,
+                   as_of: int | None = None) -> dict[str, dict]:
+    """Rebuild each topic's memory state from its logged history.
+
+    For every topic, the ID-keyed history entries replay in
+    canonical event order through the same update rule `log` uses
+    (one Activity per entry, then a stability refit over intervals
+    recomputed from event order), so the rebuilt (S, last_review,
+    S_source) is the stored state when the history is complete,
+    whether the events were logged on time or backfilled later.
+    With `as_of` given, only events dated on or before that day
+    replay: the derived state is the true state after the last
+    executed action up to that day, and later events remain in the
+    ledger for a later replay. Entries that name a topic by
+    display name (migrated legacy states) cannot be attributed to
+    one topic and are skipped, so replay of such a state covers
+    only its ID-keyed events. The input state is never mutated.
+    """
+    as_of = _check_as_of(as_of)
     out: dict[str, dict] = {}
-    for tid, t in state.get("topics", {}).items():
-        entries = [h for h in state.get("history", [])
-                   if h.get("topic") == tid]
-        ts = TopicState(name=t["name"], difficulty=t["difficulty"])
-        for h in entries:
-            kind = h.get("activity")
-            if kind is None:
-                # Pre-A07 entries carry no kind: derive it the way
-                # `log` did, from the outcome and the state so far.
-                kind = ("retrieval" if h.get("recall") is not None
-                        or ts.last_review is not None else "learn")
-            minutes = h.get("minutes")
-            if (not isinstance(minutes, int) or isinstance(minutes, bool)
-                    or minutes <= 0):
-                continue
-            try:
-                activity = Activity(
-                    kind=kind,
-                    day=int(h["day"]),
-                    minutes=minutes,
-                    correctness=h.get("recall"),
-                    item=h.get("item"),
-                    assistance=bool(h.get("assistance", False)),
-                    feedback=bool(h.get("feedback", False)),
-                )
-            except ValueError:
-                continue
-            apply_activity(ts, activity)
-        pairs = [(h.get("interval"), h.get("recall")) for h in entries]
-        S_fit = fit_stability(pairs)
-        S_source = "default"
-        if S_fit is not None:
-            ts.S = S_fit
-            S_source = "fitted"
+    for tid in state.get("topics", {}):
+        replayed = replay_topic_events(state, tid, as_of=as_of)
         out[tid] = {
-            "S": ts.S,
-            "last_review": ts.last_review,
-            "S_source": S_source,
+            "S": replayed["S"],
+            "last_review": replayed["last_review"],
+            "S_source": replayed["S_source"],
         }
     return out
