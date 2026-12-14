@@ -201,7 +201,11 @@ def test_history_recall_out_of_range_rejected(tmp_path):
         st.load_state(_write_state(tmp_path, state))
 
 
-def test_history_review_before_previous_review_rejected(tmp_path):
+def test_history_backfilled_review_loads_and_replays_in_day_order(tmp_path):
+    # The ledger is append-only in recording order: an event
+    # recorded late and dated earlier (a backfill) sits after
+    # later-dated entries and is valid. Replay sorts it into event
+    # order instead of rejecting the state.
     state = _valid_state()
     state["history"].extend([
         {"day": 5, "topic": "probability", "minutes": 25,
@@ -209,8 +213,12 @@ def test_history_review_before_previous_review_rejected(tmp_path):
         {"day": 3, "topic": "probability", "minutes": 25,
          "interval": 1, "recall": 0.8},
     ])
-    with pytest.raises(ValueError, match="day 3.*day 5|before.*previous"):
-        st.load_state(_write_state(tmp_path, state))
+    loaded = st.load_state(_write_state(tmp_path, state))
+    assert [h["day"] for h in loaded["history"]] == [5, 3]
+    replayed = st.replay_history(loaded)["probability"]
+    # Day 3 first: S = 1.0 * 1.2; then day 5: S = 1.2 * 1.1.
+    assert replayed["S"] == pytest.approx(1.32)
+    assert replayed["last_review"] == 5
 
 
 def test_history_negative_day_rejected(tmp_path):

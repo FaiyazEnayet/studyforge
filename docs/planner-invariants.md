@@ -345,3 +345,44 @@ Pinned by: `tests/test_stage3_studyforge_08.py`
 `test_exact_oracle_refuses_non_additive_policy`,
 `test_new_state_stores_policy_and_old_state_migrates`,
 `test_compare_policies_same_instance`).
+
+## 17. Execution-aware replanning (new in A13)
+
+Replanning starts from what actually happened, not from the
+proposed calendar. The event ledger replays in canonical event
+order up to the as-of day (`state.replay_history` with `as_of`,
+`state.replay_topic_events`), the completed past is locked, and
+only the remaining feasible days are optimized
+(`replan.receding_horizon_replan`, `cli.cmd_replan`). A planned
+session nobody logged is skipped, and a skipped review is not an
+event, so it never updates memory as if it had been completed.
+Unplanned study and feedback events count because they are
+events; feedback alone still moves nothing. A backfilled event
+(recorded late, dated earlier) appends to the ledger in recording
+order and replays exactly as if logged on time: replay order is a
+function of event content, a derived activity kind is re-derived
+at its replay position, and fit intervals are recomputed from
+event order. The same event history yields a byte-identical
+remaining plan and plan diff, replans never schedule before the
+as-of day, and no replan erases history or a past session record.
+
+Each replan diff attributes its changes, in fixed order, to time
+passing, new observations, exam weight changes, and availability
+changes, by rebuilding counterfactual plans that change one
+factor at a time from the context snapshot stored by `plan` or
+the previous `replan` (`replan.context_snapshot`). A state
+without a snapshot reports its net diff as unattributed and
+stores a snapshot for the next replan. `replan --exam-weight` and
+`replan --daily-cap` persist their change in the stored config;
+`replan --diff-out` writes the deterministic diff JSON.
+
+Pinned by: `tests/test_stage3_studyforge_13.py` (skipped review
+leaves memory at the fresh state and the remaining plan matches a
+fresh-memory oracle; backfill replay and backfill fitting match
+logging on time; as-of replay excludes later events; no session
+is scheduled in the past; the same history, shuffled or
+backfilled, yields byte-identical remaining plans and diffs;
+history and past sessions survive; each of the four diff reasons
+is isolated in its own fixture; a legacy state without a context
+reports unattributed; invalid replan inputs are refused with the
+state file untouched).
