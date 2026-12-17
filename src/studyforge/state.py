@@ -116,6 +116,22 @@ def _validate_availability(raw):
     return AvailabilityCalendar.from_dict(raw).to_dict()
 
 
+def _validate_knowledge(raw, known_topic_ids=None):
+    """Normalized knowledge block from a config, None unset.
+
+    The optional prerequisite DAG and item-to-skill incidence map
+    (A11 part 1) are checked by the knowledge module: cyclic
+    graphs, colliding stable IDs, and bindings to undeclared
+    topics are refused at load time. A config without the block
+    keeps exactly its previous shape and planning behavior.
+    """
+    if raw is None:
+        return None
+    from .knowledge import validate_knowledge
+
+    return validate_knowledge(raw, known_topic_ids=known_topic_ids)
+
+
 def validate_config(config: dict) -> dict:
     """Check a config dict (exams file shape) and return it normalized.
 
@@ -136,7 +152,12 @@ def validate_config(config: dict) -> dict:
     task durations with setup costs and dose bounds) and an
     `availability` calendar (per-day caps and rest days) for the
     opt-in heterogeneous planner; both are optional and a config
-    without them keeps the legacy fixed-chunk planning.
+    without them keeps the legacy fixed-chunk planning. The top
+    level may also carry a `knowledge` block: an optional
+    prerequisite DAG over skills and an item-to-skill incidence
+    map, validated for acyclicity and stable IDs, with skill and
+    item topic bindings checked against the declared topics. It
+    is observability structure only and changes no plan.
     """
     from .planner import OBJECTIVE_MODES
 
@@ -289,6 +310,10 @@ def validate_config(config: dict) -> dict:
         normalized["activity_templates"] = activity_templates
     if availability is not None:
         normalized["availability"] = availability
+    knowledge = _validate_knowledge(
+        config.get("knowledge"), known_topic_ids=set(seen_ids))
+    if knowledge is not None:
+        normalized["knowledge"] = knowledge
     return normalized
 
 
@@ -376,6 +401,7 @@ def load_config(path: str) -> dict:
         "fairness_floor": cfg.get("fairness_floor"),
         "activity_templates": cfg.get("activity_templates"),
         "availability": cfg.get("availability"),
+        "knowledge": cfg.get("knowledge"),
         "exams": exams,
     })
 
@@ -594,6 +620,13 @@ def validate_state(state: dict) -> dict:
             "state is missing its 'topics' object; fix the state file "
             "or rebuild it with `plan`"
         )
+    # A stored knowledge block is optional; when present it must
+    # still validate against the topics the state holds, so a
+    # corrupted prerequisite graph fails loudly on load.
+    knowledge = _validate_knowledge(config.get("knowledge"),
+                                    known_topic_ids=set(topics))
+    knowledge_item_ids = ({i["id"] for i in knowledge["items"]}
+                          if knowledge else set())
     exams = config.get("exams")
     if not isinstance(exams, list) or not exams:
         raise ValueError(
@@ -809,6 +842,25 @@ def validate_state(state: dict) -> dict:
                 f"history entry {i} in state has item {item!r}; "
                 f"mark a new problem 'novel' and a repeat 'repeated'"
             )
+        # A logged session may name the declared knowledge item it
+        # practiced (A11 part 1); that is the linked evidence the
+        # prerequisite gate reports. Optional on old entries, and
+        # when a knowledge block is declared the item must be one
+        # it declares.
+        knowledge_item = h.get("knowledge_item")
+        if knowledge_item is not None:
+            if not isinstance(knowledge_item, str) \
+                    or not knowledge_item:
+                raise ValueError(
+                    f"history entry {i} in state has knowledge_item "
+                    f"{knowledge_item!r}; use a declared item ID"
+                )
+            if knowledge and knowledge_item not in knowledge_item_ids:
+                raise ValueError(
+                    f"history entry {i} in state names knowledge "
+                    f"item {knowledge_item!r}, which the knowledge "
+                    "block does not declare"
+                )
         for flag in ("assistance", "feedback", "activity_explicit"):
             flag_v = h.get(flag)
             if flag_v is not None and not isinstance(flag_v, bool):

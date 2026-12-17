@@ -427,3 +427,44 @@ respecting caps and exam days, predicted effect scaling with
 effectiveness, the four-way strategy comparison, config loading
 with and without the new blocks, and the CLI comparison leaving
 the state file byte-identical).
+
+## 19. Prerequisite structure and multi-skill items (new in A11 part 1)
+
+An exams file may declare an optional `knowledge` block: skills,
+prerequisite edges between them, and practice items tagged with
+every skill they require. The block is validated at load and on
+state read: cyclic prerequisites are rejected with the cycle
+named, self-loops, duplicate edges, unknown skills, duplicate
+item tags, and colliding stable IDs are refused, and skill and
+item topic bindings must name declared topics. A topic shared by
+two exams remains one knowledge state with both exam bindings,
+and the item-to-skill incidence map retains every shared binding.
+Topological order is deterministic (lexicographically smallest
+ready skill first) and independent of declaration order.
+
+The conservative gate is a reporting rule: an item's prerequisite
+ancestor skills each need a stated minimum of logged activity,
+counted as direct activity on the skill's bound topic or linked
+evidence from a logged shared item tagged with that skill, always
+reported separately, and practicing the gated item itself never
+counts. Sessions name the item they practiced with
+`log --knowledge-item`, validated against the declared items, and
+the read-only CLI `knowledge` command reports structure and gate
+status without changing the stored plan. No cross-skill benefit
+is modeled (`cross_skill_benefit` is always None) and the planner
+and memory model do not read the block, so declaring it changes
+no plan; planner gating and the independent-topic ablation are
+part 2. A config without the block keeps exactly its previous
+shape.
+
+Pinned by: `tests/test_knowledge.py` (cycles rejected and named,
+bad edges and colliding IDs refused, deterministic topological
+order under shuffled declaration, an independent brute-force
+oracle checking reachability, cycle detection and order validity
+on 60 seeded random graphs, incidence retaining shared bindings,
+gate observability with direct and linked evidence separated and
+no invented benefit, configurable minimum activity, config and
+state round trip with shared topic bindings retained, legacy
+shape without the block, and the CLI report leaving the state
+file byte-identical while `log --knowledge-item` records linked
+evidence and refuses undeclared items).
