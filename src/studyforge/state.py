@@ -84,6 +84,38 @@ def _as_finite_number(value, label: str) -> float:
     return f
 
 
+def _validate_activity_templates(raw) -> list:
+    """Normalized activity templates from a config, [] when unset.
+
+    Each entry is checked by the planner's ActivityTemplate, so a
+    duration outside its dose bounds, a negative setup, or a
+    non-positive effectiveness is refused by name at load time.
+    """
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise ValueError(
+            f"activity_templates must be a list of templates, got "
+            f"{raw!r}")
+    from .planner import ActivityTemplate
+
+    templates = [ActivityTemplate.from_dict(t) for t in raw]
+    names = [t.name for t in templates]
+    if len(set(names)) != len(names):
+        raise ValueError(
+            f"activity template names must be unique, got {names}")
+    return [t.to_dict() for t in templates]
+
+
+def _validate_availability(raw):
+    """Normalized availability calendar from a config, None unset."""
+    if raw is None:
+        return None
+    from .planner import AvailabilityCalendar
+
+    return AvailabilityCalendar.from_dict(raw).to_dict()
+
+
 def validate_config(config: dict) -> dict:
     """Check a config dict (exams file shape) and return it normalized.
 
@@ -100,6 +132,11 @@ def validate_config(config: dict) -> dict:
     default "legacy") and `fairness_floor` (a readiness floor in
     [0, 1], default none). All three are optional: a config without
     them plans exactly as before, with the legacy weighted sum.
+    The top level may also carry `activity_templates` (variable
+    task durations with setup costs and dose bounds) and an
+    `availability` calendar (per-day caps and rest days) for the
+    opt-in heterogeneous planner; both are optional and a config
+    without them keeps the legacy fixed-chunk planning.
     """
     from .planner import OBJECTIVE_MODES
 
@@ -142,6 +179,9 @@ def validate_config(config: dict) -> dict:
                 f"fairness floor must be between 0 and 1, got {floor}"
             )
         fairness_floor = floor
+    activity_templates = _validate_activity_templates(
+        config.get("activity_templates"))
+    availability = _validate_availability(config.get("availability"))
     exams = config.get("exams")
     if not isinstance(exams, list) or not exams:
         raise ValueError(
@@ -235,7 +275,7 @@ def validate_config(config: dict) -> dict:
                 )
         norm_exams.append({"name": name, "day": day,
                            "priority": priority, "topics": topics})
-    return {
+    normalized = {
         "daily_budget_minutes": daily_cap,
         "session_minutes": session_minutes,
         "rest_days": sorted(set(rest)),
@@ -243,6 +283,13 @@ def validate_config(config: dict) -> dict:
         "fairness_floor": fairness_floor,
         "exams": norm_exams,
     }
+    # The heterogeneous blocks appear only when declared, so a
+    # config without them keeps exactly its previous shape.
+    if config.get("activity_templates") is not None:
+        normalized["activity_templates"] = activity_templates
+    if availability is not None:
+        normalized["availability"] = availability
+    return normalized
 
 
 def topic_id(name: str) -> str:
@@ -327,6 +374,8 @@ def load_config(path: str) -> dict:
         "rest_days": cfg.get("rest_days", []),
         "objective_policy": cfg.get("objective_policy", "legacy"),
         "fairness_floor": cfg.get("fairness_floor"),
+        "activity_templates": cfg.get("activity_templates"),
+        "availability": cfg.get("availability"),
         "exams": exams,
     })
 
@@ -534,6 +583,11 @@ def validate_state(state: dict) -> dict:
             raise ValueError(
                 f"rest day in state must be 0 or later, got {dv}"
             )
+    # Stored activity templates and availability are optional; when
+    # present they must still validate, so a corrupted entry fails
+    # loudly instead of reaching the heterogeneous planner.
+    _validate_activity_templates(config.get("activity_templates"))
+    _validate_availability(config.get("availability"))
     topics = state.get("topics")
     if not isinstance(topics, dict):
         raise ValueError(

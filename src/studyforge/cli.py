@@ -20,9 +20,13 @@ from .explain import explain_plan, explanation_to_json
 from .memory import TopicState, initial_stability
 from .models import DEFAULT_MODEL, get_model, get_model_by_version, list_models
 from .planner import (
+    MAX_EXACT_TASKS,
+    ActivityTemplate,
+    AvailabilityCalendar,
     PlanTopic,
     build_plan,
     build_what_if_plan,
+    compare_heterogeneous_strategies,
     compare_policies,
     to_schedule,
 )
@@ -873,6 +877,85 @@ def cmd_compare(args: argparse.Namespace) -> None:
                   f"{entry['sessions_per_exam'][exam]} sessions")
 
 
+# Templates used by compare-durations when the config declares
+# none: a quick drill, the standard session, and a deep block, each
+# with its setup cost and predicted effectiveness stated.
+_DEFAULT_TEMPLATES = (
+    ActivityTemplate("drill", minutes=10, setup_minutes=2,
+                     min_minutes=5, max_minutes=15,
+                     effectiveness=0.6),
+    ActivityTemplate("standard", minutes=25, setup_minutes=0,
+                     effectiveness=1.0),
+    ActivityTemplate("deep", minutes=50, setup_minutes=5,
+                     min_minutes=30, max_minutes=60,
+                     effectiveness=1.5),
+)
+
+
+def cmd_compare_durations(args: argparse.Namespace) -> None:
+    """Compare variable-length task selection with the legacy plan.
+
+    A read-only comparison on the stored topics: density greedy
+    (gain per minute), absolute greedy (direct gain), the exact
+    small-instance oracle when the candidate set is inside its
+    bound, and the legacy fixed-chunk baseline, all under the same
+    availability. The stored plan is never changed.
+    """
+    state = st.load_state(args.state)
+    today = args.today if args.today is not None else st.day0_today(state)
+    if today < 0:
+        raise SystemExit(
+            f"--today must be 0 or later, got {today}; days count "
+            "forward from day 0"
+        )
+    if args.switch_minutes < 0:
+        raise SystemExit(
+            "--switch-minutes must be 0 or later, got "
+            f"{args.switch_minutes}")
+    cfg = state["config"]
+    model = get_model(args.model) if args.model else None
+    if model is None:
+        model = get_model_by_version(_model_version(state))
+    policy = st.policy_from_state(state)
+    topics = _plan_topics(state, model=model)
+    horizon = max(t.latest_exam_day for t in topics)
+    declared = cfg.get("activity_templates") or []
+    templates = ([ActivityTemplate.from_dict(t) for t in declared]
+                 if declared else list(_DEFAULT_TEMPLATES))
+    if cfg.get("availability"):
+        availability = AvailabilityCalendar.from_dict(
+            cfg["availability"])
+    else:
+        availability = AvailabilityCalendar(
+            default_cap=cfg["daily_budget_minutes"],
+            rest_days=set(cfg["rest_days"]))
+    result = compare_heterogeneous_strategies(
+        topics, horizon, templates,
+        session_min=cfg["session_minutes"], start_day=today,
+        availability=availability,
+        switch_minutes=args.switch_minutes,
+        model=model, policy=policy)
+    names = ", ".join(
+        f"{t.name} {t.minutes} min (+{t.setup_minutes} setup)"
+        for t in templates)
+    print(f"Task duration comparison (templates: {names}; "
+          f"switch cost {args.switch_minutes} min):")
+    for strategy in ("density", "absolute", "exact", "legacy"):
+        entry = result[strategy]
+        if entry is None:
+            print(f"{strategy}: not available (candidate set past "
+                  f"the exact bound of {MAX_EXACT_TASKS} tasks)")
+            continue
+        print(f"{strategy}: predicted gain "
+              f"{entry.predicted_gain:.4f}, cost "
+              f"{entry.total_cost} min, objective "
+              f"{entry.objective_value:.4f}, "
+              f"{len(entry.tasks)} sessions")
+    print("Predicted gains are model estimates; the objective is "
+          "the selected plan scored by the planner itself. The "
+          "stored plan is unchanged.")
+
+
 def cmd_export(args: argparse.Namespace) -> None:
     state = st.load_state(args.state)
     cfg = state["config"]
@@ -1031,6 +1114,20 @@ def build_parser() -> argparse.ArgumentParser:
                     help="memory model for planning (default: the "
                          "model stored on the state)")
     pc.set_defaults(func=cmd_compare)
+
+    pd = sub.add_parser(
+        "compare-durations",
+        help="compare variable-length task selection (gain per "
+             "minute, absolute gain, exact oracle) with the legacy "
+             "fixed-chunk plan, without changing the stored plan")
+    pd.add_argument("--today", type=int, default=None)
+    pd.add_argument("--switch-minutes", type=int, default=0,
+                    help="context-switch cost in minutes when a day "
+                         "gains another topic (default: 0)")
+    pd.add_argument("--model", choices=list_models(), default=None,
+                    help="memory model for planning (default: the "
+                         "model stored on the state)")
+    pd.set_defaults(func=cmd_compare_durations)
 
     pe = sub.add_parser("export", help="export the plan to CSV or Markdown")
     pe.add_argument("--format", choices=["csv", "md"], required=True)

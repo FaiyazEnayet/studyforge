@@ -386,3 +386,44 @@ history and past sessions survive; each of the four diff reasons
 is isolated in its own fixture; a legacy state without a context
 reports unattributed; invalid replan inputs are refused with the
 state file untouched).
+
+## 18. Heterogeneous task durations (new in A09)
+
+Variable-length planning is opt-in and the legacy fixed chunk
+stays the default: with no activity templates declared,
+`planner.build_plan_heterogeneous` delegates to `build_plan` and
+reproduces its plan and objective exactly. With templates
+declared, each kind of task carries its own duration, setup
+minutes, minimum and maximum dose, and predicted effectiveness,
+and an availability calendar gives each day its own cap with rest
+days closed. A candidate task's cost is its duration plus setup,
+plus a context-switch charge when its day gains another topic, so
+an inexpensive task and an expensive task have distinct
+opportunity costs in minutes and in gain per minute. Selection
+runs three ways on the same candidates: density greedy (gain per
+minute), absolute greedy (direct gain), and an exact oracle over
+at most 20 candidate tasks that refuses larger sets by name.
+Density greedy is measured, never assumed best: on the pinned
+knapsack fixture it stops at a predicted gain of 27 where the
+exact oracle packs 50. Predicted gains are standalone marginal
+estimates scaled by template effectiveness, so repeated sessions
+overstate their combined effect; every result therefore also
+reports the true objective of the selected plan, recomputed
+through `planner.objective`. Ties break deterministically by
+gain, then cost, then task ID, independent of input order.
+Configs may declare `activity_templates` and `availability`,
+validated at load; a config without them plans exactly as before.
+The CLI `compare-durations` command runs the comparison read-only
+and never changes the stored plan.
+
+Pinned by: `tests/test_stage3_studyforge_09.py` (density and
+absolute greedy each losing to the exact oracle on knapsack
+fixtures, distinct cheap and expensive opportunity costs, setup
+and switch costs against caps, per-day availability with rest
+days, deterministic ties under shuffled input, the exact bound
+refused by name, template and calendar validation, legacy mode
+reproducing the baseline plan and objective, variable lengths
+respecting caps and exam days, predicted effect scaling with
+effectiveness, the four-way strategy comparison, config loading
+with and without the new blocks, and the CLI comparison leaving
+the state file byte-identical).

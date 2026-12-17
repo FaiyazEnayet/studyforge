@@ -85,7 +85,14 @@ The cache is owned by one search run and invalidated explicitly;
 independent check that delta totals match full recomputation.
 
 Sessions are fixed size chunks (default 25 minutes). The planner never
-splits a chunk.
+splits a chunk. That fixed chunk is the legacy mode and stays the
+default. The opt-in heterogeneous mode (point 6 in the code below)
+gives each kind of task its own duration, setup cost, and dose bounds
+under a per-day availability calendar, and compares gain-per-minute
+selection with direct absolute-gain selection and an exact
+small-instance oracle on the same candidates, so the cost of an
+inexpensive task and an expensive task is explicit and density
+greedy is measured rather than assumed best.
 """
 
 from __future__ import annotations
@@ -3033,6 +3040,702 @@ def build_plan_uncertain(topics, horizon, daily_cap, session_min,
         chosen_policy=chosen, criterion_score=score,
         risk_weight=risk, candidates=candidates,
         candidate_plans=candidate_plans)
+
+
+# ------------------------------------------------------------------
+# Heterogeneous task durations (A09).
+#
+# The legacy scheduler treats every study action as one fixed chunk
+# of session_minutes, so every marginal score is evaluated at the
+# same cost whatever the task. This section is the opt-in
+# alternative: activity templates give each kind of task its own
+# duration, setup minutes, minimum and maximum dose, and predicted
+# effectiveness, and an availability calendar gives each day its own
+# minute cap. A candidate task carries a predicted gain and an
+# explicit cost (duration plus setup, plus a context-switch charge
+# when a day gains another topic), so an inexpensive task and an
+# expensive task have visibly distinct opportunity costs, in total
+# minutes and in gain per minute.
+#
+# Selection runs three ways on the same candidates so the tradeoff
+# is measured, not assumed: density greedy (marginal gain per
+# minute), absolute greedy (direct marginal gain), and an exact
+# oracle that enumerates simple knapsack instances within a stated
+# bound. Density greedy is not always best with indivisible tasks:
+# the densest task can block two slightly less dense tasks whose
+# combined gain is far larger, and the exact oracle shows by how
+# much. Predicted gains are model estimates (a standalone marginal
+# objective gain scaled by template effectiveness); every result
+# also reports the true objective of the selected plan, recomputed
+# through `objective`, so the estimate never stands in for the
+# score. Nothing here activates by default: with no templates,
+# `build_plan_heterogeneous` is the legacy fixed-chunk planner and
+# reproduces its plan and objective exactly.
+# ------------------------------------------------------------------
+
+HETEROGENEOUS_STRATEGIES = ("density", "absolute", "exact")
+# The exact heterogeneous oracle enumerates task subsets, so it is
+# bounded like the other exact searches: past this many candidate
+# tasks it refuses by name instead of approximating.
+MAX_EXACT_TASKS = 20
+
+
+@dataclass(frozen=True)
+class ActivityTemplate:
+    """One kind of study task with its own duration and dose bounds.
+
+    `minutes` is the task duration, `setup_minutes` the fixed cost
+    of starting it (materials, context loading), charged against
+    the day cap on top of the duration. `min_minutes` and
+    `max_minutes` bound the defensible dose: a template whose
+    duration falls outside them is refused. `effectiveness` scales
+    the predicted gain of one session of this kind relative to a
+    standard session (a quick drill predicts less than a deep
+    problem set); it is a stated modeling assumption, not a
+    measured effect.
+    """
+
+    name: str
+    minutes: int
+    setup_minutes: int = 0
+    min_minutes: int | None = None
+    max_minutes: int | None = None
+    effectiveness: float = 1.0
+
+    def __post_init__(self):
+        if not isinstance(self.name, str) or not self.name.strip():
+            raise ValueError(
+                "each activity template needs a non-empty name")
+        _require_positive_int(
+            self.minutes, f"minutes for template {self.name!r}")
+        setup = _require_int(
+            self.setup_minutes,
+            f"setup_minutes for template {self.name!r}")
+        if setup < 0:
+            raise ValueError(
+                f"setup_minutes for template {self.name!r} must be "
+                f"0 or later, got {setup}")
+        lo = self.minutes if self.min_minutes is None else _require_int(
+            self.min_minutes, f"min_minutes for template {self.name!r}")
+        hi = self.minutes if self.max_minutes is None else _require_int(
+            self.max_minutes, f"max_minutes for template {self.name!r}")
+        if lo <= 0 or hi < lo:
+            raise ValueError(
+                f"template {self.name!r} needs 0 < min_minutes <= "
+                f"max_minutes, got min {lo} and max {hi}")
+        if not lo <= self.minutes <= hi:
+            raise ValueError(
+                f"template {self.name!r} runs {self.minutes} minutes, "
+                f"outside its dose bounds [{lo}, {hi}]; set minutes "
+                "inside the bounds or widen them")
+        eff = _require_finite(
+            self.effectiveness,
+            f"effectiveness for template {self.name!r}")
+        if eff <= 0:
+            raise ValueError(
+                f"effectiveness for template {self.name!r} must be "
+                f"greater than 0, got {eff}")
+        object.__setattr__(self, "min_minutes", lo)
+        object.__setattr__(self, "max_minutes", hi)
+        object.__setattr__(self, "effectiveness", eff)
+
+    @property
+    def base_cost(self) -> int:
+        """Minutes charged against a day before any switch cost."""
+        return self.minutes + self.setup_minutes
+
+    def to_dict(self) -> dict:
+        return {
+            "name": self.name,
+            "minutes": self.minutes,
+            "setup_minutes": self.setup_minutes,
+            "min_minutes": self.min_minutes,
+            "max_minutes": self.max_minutes,
+            "effectiveness": self.effectiveness,
+        }
+
+    @classmethod
+    def from_dict(cls, data) -> "ActivityTemplate":
+        if isinstance(data, cls):
+            return data
+        if not isinstance(data, dict):
+            raise ValueError(
+                f"each activity template must be a mapping, got "
+                f"{data!r}")
+        return cls(
+            name=data.get("name"),
+            minutes=data.get("minutes"),
+            setup_minutes=data.get("setup_minutes", 0),
+            min_minutes=data.get("min_minutes"),
+            max_minutes=data.get("max_minutes"),
+            effectiveness=data.get("effectiveness", 1.0),
+        )
+
+
+class AvailabilityCalendar:
+    """Per-day study availability: a default cap, overrides, rest.
+
+    `cap(day)` is 0 on a rest day however large its override, the
+    per-day override when one is declared, and the default cap
+    otherwise. Caps must be positive; a day with no time is a rest
+    day, stated explicitly.
+    """
+
+    def __init__(self, default_cap, caps=None, rest_days=()):
+        self.default_cap = _require_positive_int(
+            default_cap, "availability default_cap")
+        self.caps: dict[int, int] = {}
+        for day, cap in (caps or {}).items():
+            if isinstance(day, str) and day.lstrip("-").isdigit():
+                day = int(day)
+            dv = _require_int(day, "availability cap day")
+            if dv < 0:
+                raise ValueError(
+                    f"availability cap day must be 0 or later, got {dv}")
+            self.caps[dv] = _require_positive_int(
+                cap, f"availability cap for day {dv}")
+        self.rest_days: set[int] = set()
+        for d in rest_days or ():
+            dv = _require_int(d, "availability rest day")
+            if dv < 0:
+                raise ValueError(
+                    f"availability rest day must be 0 or later, got {dv}")
+            self.rest_days.add(dv)
+
+    def cap(self, day: int) -> int:
+        if day in self.rest_days:
+            return 0
+        return self.caps.get(day, self.default_cap)
+
+    def to_dict(self) -> dict:
+        return {
+            "default_cap": self.default_cap,
+            "caps": {d: self.caps[d] for d in sorted(self.caps)},
+            "rest_days": sorted(self.rest_days),
+        }
+
+    @classmethod
+    def from_dict(cls, data) -> "AvailabilityCalendar":
+        if isinstance(data, cls):
+            return data
+        if not isinstance(data, dict):
+            raise ValueError(
+                f"availability must be a mapping, got {data!r}")
+        return cls(
+            default_cap=data.get("default_cap"),
+            caps=data.get("caps") or {},
+            rest_days=data.get("rest_days") or (),
+        )
+
+    def __eq__(self, other):
+        return (
+            isinstance(other, AvailabilityCalendar)
+            and self.default_cap == other.default_cap
+            and self.caps == other.caps
+            and self.rest_days == other.rest_days
+        )
+
+    def __repr__(self):
+        return (f"AvailabilityCalendar(default_cap={self.default_cap}, "
+                f"caps={self.caps}, rest_days={sorted(self.rest_days)})")
+
+
+@dataclass(frozen=True)
+class HeterogeneousTask:
+    """One candidate task: a topic, a day, a template, a prediction.
+
+    `predicted_gain` is a model estimate in objective units. The
+    cost charged against the day is `minutes + setup_minutes`, plus
+    a context-switch charge when the day gains another topic (see
+    `solve_heterogeneous_tasks`).
+    """
+
+    task_id: str
+    topic: str
+    day: int
+    template: str
+    minutes: int
+    setup_minutes: int
+    predicted_gain: float
+
+    def __post_init__(self):
+        if not isinstance(self.task_id, str) or not self.task_id:
+            raise ValueError("each heterogeneous task needs a task_id")
+        if not isinstance(self.topic, str) or not self.topic:
+            raise ValueError(
+                f"task {self.task_id!r} needs a non-empty topic")
+        day = _require_int(self.day, f"day for task {self.task_id!r}")
+        if day < 0:
+            raise ValueError(
+                f"day for task {self.task_id!r} must be 0 or later, "
+                f"got {day}")
+        _require_positive_int(
+            self.minutes, f"minutes for task {self.task_id!r}")
+        setup = _require_int(
+            self.setup_minutes, f"setup for task {self.task_id!r}")
+        if setup < 0:
+            raise ValueError(
+                f"setup for task {self.task_id!r} must be 0 or "
+                f"later, got {setup}")
+        gain = _require_finite(
+            self.predicted_gain, f"gain for task {self.task_id!r}")
+        object.__setattr__(self, "predicted_gain", gain)
+
+    @property
+    def base_cost(self) -> int:
+        return self.minutes + self.setup_minutes
+
+    @property
+    def gain_per_minute(self) -> float:
+        return self.predicted_gain / self.base_cost
+
+
+@dataclass
+class HeterogeneousResult:
+    """A selected set of heterogeneous tasks and what it predicts.
+
+    `predicted_gain` sums the tasks' model estimates;
+    `objective_value` is the true objective of `plan`, recomputed
+    through `objective` when the result came from topics (None for
+    a bare task selection). `cost_by_day` is the minutes charged
+    each day, setup and context switches included.
+    """
+
+    strategy: str
+    mode: str
+    tasks: tuple
+    predicted_gain: float
+    total_cost: int
+    cost_by_day: dict
+    plan: dict
+    switch_minutes: int = 0
+    objective_value: float | None = None
+
+    def to_dict(self) -> dict:
+        sessions = []
+        seen_topics: dict[int, set] = {}
+        for t in self.tasks:
+            seen = seen_topics.setdefault(t.day, set())
+            switch = (self.switch_minutes
+                      if seen and t.topic not in seen else 0)
+            seen.add(t.topic)
+            cost = t.base_cost + switch
+            sessions.append({
+                "task_id": t.task_id,
+                "topic": t.topic,
+                "day": t.day,
+                "template": t.template,
+                "minutes": t.minutes,
+                "setup_minutes": t.setup_minutes,
+                "switch_minutes": switch,
+                "cost_minutes": cost,
+                "predicted_gain": t.predicted_gain,
+                "gain_per_minute": t.predicted_gain / cost,
+            })
+        return {
+            "strategy": self.strategy,
+            "mode": self.mode,
+            "predicted_gain": self.predicted_gain,
+            "objective": self.objective_value,
+            "total_cost_minutes": self.total_cost,
+            "cost_by_day": {d: self.cost_by_day[d]
+                            for d in sorted(self.cost_by_day)},
+            "plan": {name: list(days)
+                     for name, days in sorted(self.plan.items())},
+            "sessions": sessions,
+        }
+
+
+def _coerce_templates(templates) -> list[ActivityTemplate]:
+    coerced = [ActivityTemplate.from_dict(t) for t in templates or ()]
+    if not coerced:
+        raise ValueError(
+            "declare at least one activity template, or leave "
+            "templates unset for the legacy fixed-chunk planner")
+    names = [t.name for t in coerced]
+    if len(set(names)) != len(names):
+        raise ValueError(
+            f"activity template names must be unique, got {names}")
+    return coerced
+
+
+def _coerce_availability(availability, daily_cap, rest_days):
+    if availability is None:
+        return AvailabilityCalendar(
+            default_cap=daily_cap, rest_days=set(rest_days or ()))
+    return AvailabilityCalendar.from_dict(availability)
+
+
+class _TaskSelection:
+    """Incremental feasibility state for one task selection."""
+
+    def __init__(self, availability, switch_minutes,
+                 max_per_topic_day, max_minutes_per_topic_day):
+        self.availability = availability
+        self.switch_minutes = switch_minutes
+        self.max_per_topic_day = max_per_topic_day
+        self.max_minutes_per_topic_day = max_minutes_per_topic_day
+        self.selected: list[HeterogeneousTask] = []
+        self.cost_by_day: dict[int, int] = {}
+        self.topics_by_day: dict[int, set] = {}
+        self.count_by_topic_day: dict[tuple, int] = {}
+        self.minutes_by_topic_day: dict[tuple, int] = {}
+
+    def incremental_cost(self, task) -> int:
+        seen = self.topics_by_day.get(task.day, set())
+        switch = (self.switch_minutes
+                  if seen and task.topic not in seen else 0)
+        return task.base_cost + switch
+
+    def can_add(self, task) -> bool:
+        if (self.cost_by_day.get(task.day, 0)
+                + self.incremental_cost(task)
+                > self.availability.cap(task.day)):
+            return False
+        key = (task.topic, task.day)
+        if (self.count_by_topic_day.get(key, 0)
+                >= self.max_per_topic_day):
+            return False
+        if (self.max_minutes_per_topic_day is not None
+                and self.minutes_by_topic_day.get(key, 0)
+                + task.minutes > self.max_minutes_per_topic_day):
+            return False
+        return True
+
+    def add(self, task) -> None:
+        cost = self.incremental_cost(task)
+        self.selected.append(task)
+        self.cost_by_day[task.day] = (
+            self.cost_by_day.get(task.day, 0) + cost)
+        self.topics_by_day.setdefault(task.day, set()).add(task.topic)
+        key = (task.topic, task.day)
+        self.count_by_topic_day[key] = (
+            self.count_by_topic_day.get(key, 0) + 1)
+        self.minutes_by_topic_day[key] = (
+            self.minutes_by_topic_day.get(key, 0) + task.minutes)
+
+    def remove(self, task) -> None:
+        # Only the exact search removes, always the last task added
+        # for its day in depth-first order, so the topic set and
+        # cost unwind exactly.
+        self.selected.pop()
+        key = (task.topic, task.day)
+        self.count_by_topic_day[key] -= 1
+        self.minutes_by_topic_day[key] -= task.minutes
+        still = any(t.day == task.day and t.topic == task.topic
+                    for t in self.selected)
+        topics = self.topics_by_day[task.day]
+        switch = (self.switch_minutes
+                  if not still and len(topics) > 1 else 0)
+        if not still:
+            topics.discard(task.topic)
+        self.cost_by_day[task.day] -= task.base_cost + switch
+
+
+def _heterogeneous_result(strategy, mode, selected, switch_minutes):
+    tasks = tuple(sorted(
+        selected, key=lambda t: (t.day, t.topic, t.template, t.task_id)))
+    cost_by_day: dict[int, int] = {}
+    seen_topics: dict[int, set] = {}
+    for t in tasks:
+        seen = seen_topics.setdefault(t.day, set())
+        switch = switch_minutes if seen and t.topic not in seen else 0
+        seen.add(t.topic)
+        cost_by_day[t.day] = cost_by_day.get(t.day, 0) + (
+            t.base_cost + switch)
+    plan: dict[str, list[int]] = {}
+    for t in tasks:
+        plan.setdefault(t.topic, []).append(t.day)
+    for days in plan.values():
+        days.sort()
+    return HeterogeneousResult(
+        strategy=strategy,
+        mode=mode,
+        tasks=tasks,
+        predicted_gain=sum(t.predicted_gain for t in tasks),
+        total_cost=sum(cost_by_day.values()),
+        cost_by_day=cost_by_day,
+        plan=plan,
+        switch_minutes=switch_minutes,
+    )
+
+
+def solve_heterogeneous_tasks(tasks, availability, strategy="density",
+                              switch_minutes=0,
+                              max_per_topic_day=MAX_PER_TOPIC_PER_DAY,
+                              max_minutes_per_topic_day=None):
+    """Select tasks under per-day caps by one stated strategy.
+
+    `density` repeatedly takes the feasible task with the largest
+    predicted gain per incremental minute; `absolute` takes the
+    largest predicted gain outright; `exact` enumerates every
+    feasible subset and returns the best predicted gain, refusing
+    more than MAX_EXACT_TASKS candidates by name. The incremental
+    cost of a task is its duration plus setup, plus
+    `switch_minutes` when its day already holds another topic.
+    Ties break by larger gain, then smaller incremental cost, then
+    task_id, so the selection is deterministic and independent of
+    input order. At most `max_per_topic_day` tasks of one topic
+    land on one day, and `max_minutes_per_topic_day`, when given,
+    caps one topic's dose that day.
+    """
+    if strategy not in HETEROGENEOUS_STRATEGIES:
+        raise ValueError(
+            f"strategy must be one of {list(HETEROGENEOUS_STRATEGIES)}, "
+            f"got {strategy!r}")
+    switch = _require_int(switch_minutes, "switch_minutes")
+    if switch < 0:
+        raise ValueError(
+            f"switch_minutes must be 0 or later, got {switch}")
+    _require_positive_int(max_per_topic_day, "max_per_topic_day")
+    if max_minutes_per_topic_day is not None:
+        _require_positive_int(
+            max_minutes_per_topic_day, "max_minutes_per_topic_day")
+    cal = AvailabilityCalendar.from_dict(availability)
+    ordered = sorted(tasks, key=lambda t: t.task_id)
+    ids = [t.task_id for t in ordered]
+    if len(set(ids)) != len(ids):
+        raise ValueError(f"task_ids must be unique, got {ids}")
+    ordered = [t for t in ordered if t.predicted_gain > MIN_GAIN]
+    if strategy == "exact":
+        return _solve_heterogeneous_exact(
+            ordered, cal, switch, max_per_topic_day,
+            max_minutes_per_topic_day)
+    state = _TaskSelection(cal, switch, max_per_topic_day,
+                           max_minutes_per_topic_day)
+    remaining = list(ordered)
+    while True:
+        best = None
+        best_key = None
+        for t in remaining:
+            if not state.can_add(t):
+                continue
+            cost = state.incremental_cost(t)
+            score = (t.predicted_gain / cost if strategy == "density"
+                     else t.predicted_gain)
+            key = (score, t.predicted_gain, -cost)
+            if (best is None or key > best_key
+                    or (key == best_key and t.task_id < best.task_id)):
+                best, best_key = t, key
+        if best is None:
+            break
+        state.add(best)
+        remaining.remove(best)
+    return _heterogeneous_result(
+        strategy, "heterogeneous", state.selected, switch)
+
+
+def _solve_heterogeneous_exact(ordered, cal, switch, max_per_topic_day,
+                               max_minutes_per_topic_day):
+    if len(ordered) > MAX_EXACT_TASKS:
+        raise ValueError(
+            f"the exact heterogeneous oracle enumerates at most "
+            f"{MAX_EXACT_TASKS} candidate tasks, got {len(ordered)}; "
+            "use the density or absolute strategy, or narrow the "
+            "candidate set")
+    suffix_gain = [0.0] * (len(ordered) + 1)
+    for i in range(len(ordered) - 1, -1, -1):
+        suffix_gain[i] = suffix_gain[i + 1] + ordered[i].predicted_gain
+    state = _TaskSelection(cal, switch, max_per_topic_day,
+                           max_minutes_per_topic_day)
+    best = {"gain": 0.0, "cost": 0, "ids": (), "tasks": []}
+
+    def consider(gain):
+        ids = tuple(sorted(t.task_id for t in state.selected))
+        cost = sum(state.cost_by_day.values())
+        if (gain > best["gain"] + 1e-12
+                or (abs(gain - best["gain"]) <= 1e-12
+                    and (cost < best["cost"]
+                         or (cost == best["cost"]
+                             and ids < best["ids"])))):
+            best.update(gain=gain, cost=cost, ids=ids,
+                        tasks=list(state.selected))
+
+    def dfs(index, gain):
+        consider(gain)
+        if index == len(ordered):
+            return
+        if gain + suffix_gain[index] < best["gain"] - 1e-12:
+            return
+        task = ordered[index]
+        if state.can_add(task):
+            state.add(task)
+            dfs(index + 1, gain + task.predicted_gain)
+            state.remove(task)
+        dfs(index + 1, gain)
+
+    dfs(0, 0.0)
+    return _heterogeneous_result(
+        "exact", "heterogeneous", best["tasks"], switch)
+
+
+def heterogeneous_candidates(topics, horizon, templates,
+                             availability=None, daily_cap=120,
+                             rest_days=(), start_day=0, as_of=None,
+                             model=None, policy=None):
+    """Candidate tasks for every topic, day, and template.
+
+    A task's predicted gain is the standalone marginal objective
+    gain of one session for that topic on that day, scaled by the
+    template's effectiveness: a stated model estimate, recomputed
+    against the true objective once a selection is made. Days on
+    or after a topic's latest exam, rest days, and tasks that
+    cannot fit a day on their own produce no candidate.
+    """
+    coerced = _coerce_templates(templates)
+    cal = _coerce_availability(availability, daily_cap, rest_days)
+    _validate_schedule_args(
+        topics, horizon, cal.default_cap, 25, cal.rest_days, start_day,
+        as_of=as_of)
+    if as_of is None:
+        as_of = start_day
+    base = objective(topics, {}, as_of=as_of, model=model,
+                     policy=policy)
+    candidates = []
+    for tp in sorted(topics, key=lambda t: t.name):
+        last_day = min(horizon, tp.latest_exam_day)
+        for day in range(start_day, last_day):
+            cap = cal.cap(day)
+            if cap <= 0:
+                continue
+            marginal = objective(
+                topics, {tp.name: [day]}, as_of=as_of, model=model,
+                policy=policy) - base
+            if marginal <= MIN_GAIN:
+                continue
+            for template in coerced:
+                if template.base_cost > cap:
+                    continue
+                gain = marginal * template.effectiveness
+                if gain <= MIN_GAIN:
+                    continue
+                candidates.append(HeterogeneousTask(
+                    task_id=f"{tp.name}|{day}|{template.name}",
+                    topic=tp.name,
+                    day=day,
+                    template=template.name,
+                    minutes=template.minutes,
+                    setup_minutes=template.setup_minutes,
+                    predicted_gain=gain,
+                ))
+    return candidates
+
+
+def build_plan_heterogeneous(topics, horizon, templates=None,
+                             daily_cap=120, session_min=25,
+                             rest_days=None, start_day=0,
+                             availability=None, strategy="density",
+                             switch_minutes=0, as_of=None, model=None,
+                             policy=None,
+                             max_minutes_per_topic_day=None):
+    """Plan with variable-length tasks, or legacy when unset.
+
+    With `templates` unset this is the legacy fixed-chunk planner:
+    it delegates to `build_plan` and reproduces its plan and
+    objective exactly, with each session reported as a
+    `session_min` task whose predicted gain is its leave-one-out
+    marginal. With templates declared, candidates are selected by
+    `strategy` under the availability calendar (or `daily_cap` and
+    `rest_days`), and the result reports both the summed predicted
+    gain and the true objective of the selected plan.
+    """
+    cal = _coerce_availability(availability, daily_cap, rest_days)
+    if as_of is None:
+        as_of = start_day
+    if templates is None:
+        caps = ({d: cal.cap(d) for d in range(start_day, horizon)
+                 if d not in cal.rest_days} if cal.caps else None)
+        plan, obj = build_plan(
+            topics, horizon, cal.default_cap, session_min,
+            set(cal.rest_days), start_day=start_day, as_of=as_of,
+            model=model, caps=caps, policy=policy)
+        tasks = []
+        seen: dict[tuple, int] = {}
+        for name in sorted(plan):
+            for day in sorted(plan[name]):
+                reduced = {n: list(days) for n, days in plan.items()}
+                reduced[name].remove(day)
+                gain = obj - objective(
+                    topics, reduced, as_of=as_of, model=model,
+                    policy=policy)
+                index = seen.get((name, day), 0)
+                seen[(name, day)] = index + 1
+                tasks.append(HeterogeneousTask(
+                    task_id=f"legacy|{name}|{day}|{index}",
+                    topic=name, day=day, template="legacy",
+                    minutes=session_min, setup_minutes=0,
+                    predicted_gain=gain))
+        result = _heterogeneous_result("legacy", "legacy", tasks, 0)
+        # The headline predicted gain is the plan's total gain over
+        # studying nothing, comparable with the heterogeneous
+        # strategies; the per-task figures stay leave-one-out
+        # marginals and need not sum to it.
+        result.predicted_gain = obj - objective(
+            topics, {}, as_of=as_of, model=model, policy=policy)
+        result.plan = {name: list(days)
+                       for name, days in sorted(plan.items())}
+        result.objective_value = obj
+        return result
+    candidates = heterogeneous_candidates(
+        topics, horizon, templates, availability=cal,
+        start_day=start_day, as_of=as_of, model=model, policy=policy)
+    result = solve_heterogeneous_tasks(
+        candidates, cal, strategy=strategy,
+        switch_minutes=switch_minutes,
+        max_minutes_per_topic_day=max_minutes_per_topic_day)
+    for tp in topics:
+        result.plan.setdefault(tp.name, [])
+    result.plan = {name: result.plan[name]
+                   for name in sorted(result.plan)}
+    result.objective_value = objective(
+        topics, result.plan, as_of=as_of, model=model, policy=policy)
+    return result
+
+
+def compare_heterogeneous_strategies(topics, horizon, templates,
+                                     daily_cap=120, session_min=25,
+                                     rest_days=None, start_day=0,
+                                     availability=None,
+                                     switch_minutes=0, as_of=None,
+                                     model=None, policy=None,
+                                     max_minutes_per_topic_day=None):
+    """Density, absolute, exact, and legacy on the same instance.
+
+    The three heterogeneous strategies select from one candidate
+    set under one availability calendar, so their predicted gains
+    compare directly; `exact` is None when the candidate count
+    passes the exact bound, stated rather than approximated. The
+    legacy entry is the fixed-chunk baseline on the same caps.
+    Every entry reports the true objective of its plan.
+    """
+    cal = _coerce_availability(availability, daily_cap, rest_days)
+    if as_of is None:
+        as_of = start_day
+    candidates = heterogeneous_candidates(
+        topics, horizon, templates, availability=cal,
+        start_day=start_day, as_of=as_of, model=model, policy=policy)
+    results = {}
+    for strategy in ("density", "absolute", "exact"):
+        if strategy == "exact" and len(candidates) > MAX_EXACT_TASKS:
+            results[strategy] = None
+            continue
+        result = solve_heterogeneous_tasks(
+            candidates, cal, strategy=strategy,
+            switch_minutes=switch_minutes,
+            max_minutes_per_topic_day=max_minutes_per_topic_day)
+        for tp in topics:
+            result.plan.setdefault(tp.name, [])
+        result.plan = {name: result.plan[name]
+                       for name in sorted(result.plan)}
+        result.objective_value = objective(
+            topics, result.plan, as_of=as_of, model=model,
+            policy=policy)
+        results[strategy] = result
+    results["legacy"] = build_plan_heterogeneous(
+        topics, horizon, templates=None, session_min=session_min,
+        start_day=start_day, availability=cal, as_of=as_of,
+        model=model, policy=policy)
+    return results
 
 
 def to_schedule(
