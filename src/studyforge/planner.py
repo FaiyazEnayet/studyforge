@@ -53,6 +53,26 @@ Algorithm
    the stated bound are refused, never approximated, and the gap
    applies only to the small domain actually searched.
 
+5. Uncertain review success, scored offline: a completed session
+   can produce an effective review (memory updates exactly as the
+   deterministic simulation plans) or an ineffective review (no
+   update), and a missed day produces no session at all. The
+   success probability is an explicit offline assumption, kept
+   distinct from predicted recall, which measures remembering
+   before restudy rather than whether a completed session takes.
+   `evaluate_plans_uncertainty`
+   scores candidate plans under the same outcome scenarios, by
+   fixed scenario enumeration within a stated bound or by
+   explicitly seeded simulation with common random numbers, and
+   reports expected utility, lower-quantile utility, expected
+   shortfall in the tail, and expected and lower-quantile
+   readiness per exam. Every number is a model estimate from an
+   offline experiment, never a measured improvement.
+   `build_plan_uncertain` builds one candidate plan per objective
+   policy, scores them under the same scenarios, and returns a
+   single deterministic deployed plan; `build_plan` itself is
+   unchanged and nothing activates by default.
+
 Speed comes from delta scoring, not from changing what is optimized.
 A session added to, dropped from, or moved between topics changes
 only the involved topics' contributions, so every candidate gain is
@@ -72,6 +92,7 @@ from __future__ import annotations
 
 import itertools
 import math
+import random
 import time
 from dataclasses import dataclass
 
@@ -101,6 +122,17 @@ MAX_EXACT_SEARCH_SPACE = 250_000
 # A relative gap divides by the optimal objective, which is
 # meaningless when the optimum is at (or near) zero.
 _RELATIVE_GAP_FLOOR = 1e-12
+# Uncertain review success (ST5). A completed session produces one
+# of these outcomes: an effective review, where memory updates
+# exactly as the deterministic simulation plans (acquisition on a
+# never-reviewed topic included), or an ineffective review, where
+# nothing updates. A missed day produces no session. Scenario
+# enumeration is exact but grows with the session count, so it is
+# bounded here and refused past the bound; larger plans use
+# explicitly seeded simulation.
+SESSION_OUTCOMES = ("effective", "ineffective", "missed")
+MAX_UNCERTAINTY_SCENARIOS = 16384
+DEFAULT_UNCERTAINTY_SIMULATIONS = 2000
 
 # Objective policies (A08). The planner used to score every plan
 # with one fixed sum, weight times recall over every binding, so an
@@ -2275,6 +2307,610 @@ def compare_policies(topics, horizon, daily_cap, session_min,
     exams = sorted(by_day, key=lambda e: (by_day[e], e))
     return {"policies": entries, "exams": exams,
             "as_of": effective_as_of}
+
+
+@dataclass(frozen=True)
+class UncertaintyResult:
+    """Offline score of one plan under uncertain review success.
+
+    Every number is a model estimate: `estimate_kind` says so and
+    `offline` marks the experiment as offline, so a report built
+    from this result cannot present the figures as measured
+    improvements. `method` is "enumeration" (fixed scenario
+    enumeration, exact under the stated outcome model) or
+    "simulation" (explicitly seeded, with `seed` recorded).
+    `expected_utility` is the scenario-weighted objective under
+    the chosen policy, `utility_quantile` its lower quantile at
+    `quantile`, and `utility_expected_shortfall` the mean utility
+    in the worst `quantile` share of scenario mass (the tail
+    risk). Readiness is per exam, expected and at the same lower
+    quantile, on the one scale every policy shares; None marks an
+    exam whose recall cannot be reconstructed.
+    """
+
+    method: str
+    scenarios: int
+    seed: int | None
+    success_probability: float
+    missed_probability: float
+    quantile: float
+    expected_utility: float
+    utility_quantile: float
+    utility_expected_shortfall: float
+    min_utility: float
+    expected_readiness: dict
+    readiness_quantile: dict
+    estimate_kind: str = "model_estimate"
+    offline: bool = True
+
+    def to_dict(self) -> dict:
+        """A plain dict copy, labels included."""
+        return {
+            "method": self.method,
+            "scenarios": self.scenarios,
+            "seed": self.seed,
+            "success_probability": self.success_probability,
+            "missed_probability": self.missed_probability,
+            "quantile": self.quantile,
+            "expected_utility": self.expected_utility,
+            "utility_quantile": self.utility_quantile,
+            "utility_expected_shortfall":
+                self.utility_expected_shortfall,
+            "min_utility": self.min_utility,
+            "expected_readiness": dict(self.expected_readiness),
+            "readiness_quantile": dict(self.readiness_quantile),
+            "estimate_kind": self.estimate_kind,
+            "offline": self.offline,
+        }
+
+
+@dataclass(frozen=True)
+class UncertainPlanResult:
+    """One deterministic deployed plan chosen under uncertainty.
+
+    `plan` is a plain topic-to-days dict with no randomness left
+    in it: the scenarios only scored the candidates offline.
+    `candidates` holds each candidate policy's UncertaintyResult
+    under the same scenarios, `candidate_plans` the plans
+    themselves, and `criterion_score` the winning value of
+    (1 - risk_weight) * expected utility + risk_weight * expected
+    shortfall.
+    """
+
+    plan: dict
+    chosen_policy: str
+    criterion_score: float
+    risk_weight: float
+    candidates: dict
+    candidate_plans: dict
+
+    def to_dict(self) -> dict:
+        """A plain dict copy, candidate labels included."""
+        return {
+            "plan": {k: list(v) for k, v in self.plan.items()},
+            "chosen_policy": self.chosen_policy,
+            "criterion_score": self.criterion_score,
+            "risk_weight": self.risk_weight,
+            "candidates": {label: result.to_dict()
+                           for label, result in self.candidates.items()},
+            "candidate_plans": {
+                label: {k: list(v) for k, v in plan.items()}
+                for label, plan in self.candidate_plans.items()},
+            "estimate_kind": "model_estimate",
+            "offline": True,
+        }
+
+
+def _validate_uncertainty_args(success_probability, missed_probability,
+                               quantile, method, seed, n_simulations,
+                               max_scenarios):
+    success = _require_finite(success_probability, "success_probability")
+    if not 0.0 <= success <= 1.0:
+        raise ValueError(
+            f"success_probability must be between 0 and 1, got {success}")
+    q = _require_finite(missed_probability, "missed_probability")
+    if not 0.0 <= q <= 1.0:
+        raise ValueError(
+            f"missed_probability must be between 0 and 1, got {q}")
+    alpha = _require_finite(quantile, "quantile")
+    if not 0.0 < alpha < 1.0:
+        raise ValueError(
+            f"quantile must be between 0 and 1, got {alpha}; use a "
+            "lower-tail share such as 0.1")
+    if method not in ("auto", "enumeration", "simulation"):
+        raise ValueError(
+            f"unknown uncertainty method {method!r}; choose 'auto', "
+            "'enumeration', or 'simulation'")
+    if seed is not None:
+        seed = _require_int(seed, "seed")
+    if n_simulations is not None:
+        n_simulations = _require_positive_int(
+            n_simulations, "n_simulations")
+    max_scenarios = _require_positive_int(max_scenarios, "max_scenarios")
+    return success, q, alpha, seed, n_simulations, max_scenarios
+
+
+def _clean_uncertainty_plan(topics, plan, label):
+    """A validated topic-to-sorted-days copy of one candidate plan."""
+    if not isinstance(plan, dict):
+        raise ValueError(
+            f"candidate plan {label!r} must be a dict of topic to "
+            f"session days, got {type(plan).__name__}")
+    known = {tp.name for tp in topics}
+    cleaned = {tp.name: [] for tp in topics}
+    for name, days in plan.items():
+        if name not in known:
+            raise ValueError(
+                f"candidate plan {label!r} names unknown topic "
+                f"{name!r}; the plan binds these topics: "
+                f"{sorted(known)}")
+        for d in days:
+            dv = _require_int(d, f"planned day for topic {name!r}")
+            if dv < 0:
+                raise ValueError(
+                    f"planned day for topic {name!r} must be 0 or "
+                    f"later, got {dv}")
+            cleaned[name].append(dv)
+    for days in cleaned.values():
+        days.sort()
+    return cleaned
+
+
+def _uncertainty_slots(topics, plans, as_of):
+    """Session slots that can change a counted exam's recall.
+
+    A slot is (topic, day, occurrence) so two sessions of one topic
+    on one day stay distinct. Sessions on or after every counted
+    exam day for their topic cannot change any scored recall and
+    are left out of the scenario space.
+    """
+    counted_until = {}
+    for tp in topics:
+        days = [exam_day for _, _, exam_day in tp.bindings
+                if as_of is None or exam_day > as_of]
+        counted_until[tp.name] = max(days) if days else None
+    slots = set()
+    for plan in plans.values():
+        for name, days in plan.items():
+            limit = counted_until[name]
+            if limit is None:
+                continue
+            seen: dict[int, int] = {}
+            for d in days:
+                occurrence = seen.get(d, 0)
+                seen[d] = occurrence + 1
+                if d < limit:
+                    slots.add((name, d, occurrence))
+    return sorted(slots)
+
+
+def _scenario_recalls(topics, plan, assignment, uniforms,
+                      success_probability, missed_probability,
+                      as_of, model):
+    """(weight, recalls per topic) for one outcome scenario.
+
+    Exactly one of `assignment` (enumerated outcome per slot) and
+    `uniforms` (one shared uniform per slot, thresholded by each
+    plan's own success probability) drives the scenario, so every
+    candidate plan faces the same simulated outcomes. The weight
+    is the scenario probability under this plan for enumeration
+    and 1 for simulation. A completed session is effective with
+    the stated success probability, updating memory exactly as
+    the deterministic simulation plans, and ineffective otherwise,
+    updating nothing. The missed probability applies before
+    either. Predicted recall is deliberately not the success
+    probability: it measures remembering before restudy, and using
+    it here would penalize the spaced sessions where the planned
+    update is largest.
+    """
+    q = missed_probability
+    success = success_probability
+    weight = 1.0
+    recalls_by_topic: dict[str, list] = {}
+    for tp in topics:
+        tp_model = _resolve_model(model, tp)
+        difficulty = tp.difficulty or 3
+        state = tp_model.from_stability(tp.S, tp.last_review, difficulty)
+        seen: dict[int, int] = {}
+        snapshots = []
+        resolved: dict[tuple, str] = {}
+        for d in plan[tp.name]:
+            occurrence = seen.get(d, 0)
+            seen[d] = occurrence + 1
+            slot = (tp.name, d, occurrence)
+            if state.last_review is not None and d <= state.last_review:
+                # Same-day repeat after a review that landed: a
+                # no-op, exactly as in simulate. Its enumerated
+                # branches carry equal weight and the scenario
+                # weights are normalized at the end.
+                resolved[slot] = "missed"
+                snapshots.append((d, state))
+                continue
+            if assignment is not None:
+                kind = assignment.get(slot)
+                if kind is None:
+                    snapshots.append((d, state))
+                    continue
+                if kind == "missed":
+                    weight *= q
+                    resolved[slot] = "missed"
+                    snapshots.append((d, state))
+                    continue
+                if kind == "ineffective":
+                    weight *= (1.0 - q) * (1.0 - success)
+                    resolved[slot] = "ineffective"
+                    snapshots.append((d, state))
+                    continue
+                weight *= (1.0 - q) * success
+            else:
+                u = uniforms.get(slot)
+                if u is None:
+                    snapshots.append((d, state))
+                    continue
+                if u < q:
+                    resolved[slot] = "missed"
+                    snapshots.append((d, state))
+                    continue
+                if u >= q + (1.0 - q) * success:
+                    resolved[slot] = "ineffective"
+                    snapshots.append((d, state))
+                    continue
+                kind = "effective"
+            resolved[slot] = kind
+            state = tp_model.transition(state, d, outcome=None)
+            snapshots.append((d, state))
+        recalls: list[float | None] = []
+        for _, _, exam_day in tp.bindings:
+            base = _asof_base(tp, exam_day, tp_model)
+            if base is None:
+                recalls.append(None)
+                continue
+            if base == (tp.S, tp.last_review):
+                state_e = tp_model.from_stability(
+                    tp.S, tp.last_review, difficulty)
+                for d, snap in snapshots:
+                    if d >= exam_day:
+                        break
+                    state_e = snap
+            else:
+                # The logged state already includes reviews after
+                # this exam: replay the same resolved outcomes
+                # from the as-of base, as simulate does.
+                state_e = tp_model.from_stability(
+                    base[0], base[1], difficulty)
+                seen_e: dict[int, int] = {}
+                for d in plan[tp.name]:
+                    if d >= exam_day:
+                        break
+                    occurrence = seen_e.get(d, 0)
+                    seen_e[d] = occurrence + 1
+                    kind = resolved.get((tp.name, d, occurrence),
+                                        "missed")
+                    if kind != "effective":
+                        continue
+                    if (state_e.last_review is not None
+                            and d <= state_e.last_review):
+                        continue
+                    state_e = tp_model.transition(
+                        state_e, d, outcome=None)
+            if state_e.last_review is None:
+                recalls.append(0.0)
+            else:
+                recalls.append(tp_model.predict(
+                    state_e, exam_day - state_e.last_review))
+        recalls_by_topic[tp.name] = recalls
+    return weight, recalls_by_topic
+
+
+def _utility_and_readiness(topics, recalls_by_topic, as_of, policy):
+    """Policy utility and per-exam readiness from scenario recalls.
+
+    The same arithmetic as `objective` and `exam_readiness`, fed
+    with one scenario's recalls instead of the deterministic
+    simulation.
+    """
+    num: dict[str, float] = {}
+    den: dict[str, float] = {}
+    seen: set[str] = set()
+    legacy = 0.0
+    for tp in topics:
+        for (exam, w, exam_day), R in zip(
+                tp.bindings, recalls_by_topic[tp.name]):
+            if as_of is not None and exam_day <= as_of:
+                continue
+            seen.add(exam)
+            if R is None:
+                continue
+            legacy += w * R
+            num[exam] = num.get(exam, 0.0) + w * R
+            den[exam] = den.get(exam, 0.0) + w
+    readiness = {exam: (num[exam] / den[exam] if den.get(exam)
+                        else None)
+                 for exam in sorted(seen)}
+    if policy.mode == "legacy":
+        utility = legacy
+    elif policy.mode == "normalized":
+        utility = sum(policy.priority(exam) * value
+                      for exam, value in readiness.items()
+                      if value is not None)
+    else:
+        utility = _policy_score_from_readiness(policy, readiness)
+    return utility, readiness
+
+
+def _weighted_tail(values, weights, alpha):
+    """(mean, lower alpha quantile, expected shortfall, minimum).
+
+    The quantile is the smallest value whose cumulative scenario
+    mass reaches alpha. Expected shortfall is the mean of the
+    worst alpha share of mass, splitting the atom at the boundary
+    so the tail mass is exactly alpha.
+    """
+    total = sum(weights)
+    pairs = sorted(zip(values, weights))
+    mean = sum(v * w for v, w in pairs) / total
+    cumulative = 0.0
+    quantile = pairs[-1][0]
+    for value, w in pairs:
+        cumulative += w / total
+        if cumulative >= alpha:
+            quantile = value
+            break
+    tail_mass = alpha
+    tail_sum = 0.0
+    for value, w in pairs:
+        share = min(w / total, tail_mass)
+        tail_sum += share * value
+        tail_mass -= share
+        if tail_mass <= 0.0:
+            break
+    return mean, quantile, tail_sum / alpha, pairs[0][0]
+
+
+def evaluate_plans_uncertainty(topics, plans, success_probability=1.0,
+                               missed_probability=0.0,
+                               quantile=0.1, as_of=None, model=None,
+                               policy=None, method="auto", seed=None,
+                               n_simulations=None,
+                               max_scenarios=MAX_UNCERTAINTY_SCENARIOS
+                               ) -> dict[str, UncertaintyResult]:
+    """Score candidate plans under the same uncertain outcomes.
+
+    `plans` maps a label to a topic-to-days plan. Every plan faces
+    the same scenarios: fixed enumeration over outcome assignments
+    for the union of session slots, or seeded simulation drawing
+    one uniform per slot that each plan thresholds by its own
+    success probabilities (common random numbers), so expected and
+    lower-quantile readiness compare under the same simulated
+    outcomes. Enumeration is refused past `max_scenarios`
+    scenarios; simulation requires an explicit `seed`. With
+    method "auto" enumeration runs when it fits the bound and
+    seeded simulation otherwise. All results are offline model
+    estimates; no real improvement is claimed.
+    """
+    if not isinstance(topics, (list, tuple)) or not topics:
+        raise ValueError(
+            "score uncertainty for at least one topic: the topic "
+            "list is empty")
+    if not isinstance(plans, dict) or not plans:
+        raise ValueError(
+            "give at least one candidate plan to score, as a dict "
+            "of label to plan")
+    if as_of is not None:
+        as_of = _require_int(as_of, "as_of")
+        if as_of < 0:
+            raise ValueError(f"as_of must be 0 or later, got {as_of}")
+    success, q, alpha, seed, n_simulations, max_scenarios = (
+        _validate_uncertainty_args(success_probability,
+                                   missed_probability, quantile,
+                                   method, seed, n_simulations,
+                                   max_scenarios))
+    if isinstance(model, str):
+        model = get_model(model)
+    policy = _coerce_policy(policy)
+    _validate_policy_for_topics(policy, topics)
+    cleaned = {}
+    for label, plan in plans.items():
+        if not isinstance(label, str) or not label.strip():
+            raise ValueError(
+                f"a candidate plan label must be non-empty text, "
+                f"got {label!r}")
+        cleaned[label] = _clean_uncertainty_plan(topics, plan, label)
+    slots = _uncertainty_slots(topics, cleaned, as_of)
+    kinds = tuple(
+        kind for kind, possible in (
+            ("effective", q < 1.0 and success > 0.0),
+            ("ineffective", q < 1.0 and success < 1.0),
+            ("missed", q > 0.0),
+        ) if possible)
+    scenario_count = len(kinds) ** len(slots)
+    if method == "enumeration" or (
+            method == "auto" and scenario_count <= max_scenarios):
+        if scenario_count > max_scenarios:
+            raise ValueError(
+                f"scenario enumeration needs {scenario_count} "
+                f"scenarios for {len(slots)} session slots, past "
+                f"the bound of {max_scenarios}; use method "
+                "'simulation' with an explicit seed for this plan")
+        scenarios = [
+            (dict(zip(slots, assignment)), None)
+            for assignment in itertools.product(kinds, repeat=len(slots))
+        ]
+        used_method = "enumeration"
+        used_seed = None
+    else:
+        if seed is None:
+            raise ValueError(
+                f"scenario enumeration needs {scenario_count} "
+                f"scenarios, past the bound of {max_scenarios}, so "
+                "this plan needs simulation with an explicit seed; "
+                "pass seed=... so the offline experiment is "
+                "reproducible")
+        count = n_simulations or DEFAULT_UNCERTAINTY_SIMULATIONS
+        rng = random.Random(seed)
+        scenarios = [
+            (None, {slot: rng.random() for slot in slots})
+            for _ in range(count)
+        ]
+        used_method = "simulation"
+        used_seed = seed
+    results: dict[str, UncertaintyResult] = {}
+    for label, plan in cleaned.items():
+        utilities: list[float] = []
+        weights: list[float] = []
+        readiness_values: dict[str, list] = {}
+        readiness_weights: dict[str, list] = {}
+        for assignment, uniforms in scenarios:
+            weight, recalls = _scenario_recalls(
+                topics, plan, assignment, uniforms, success, q,
+                as_of, model)
+            utility, readiness = _utility_and_readiness(
+                topics, recalls, as_of, policy)
+            utilities.append(utility)
+            weights.append(weight)
+            for exam, value in readiness.items():
+                readiness_values.setdefault(exam, [])
+                readiness_weights.setdefault(exam, [])
+                if value is not None:
+                    readiness_values[exam].append(value)
+                    readiness_weights[exam].append(weight)
+        mean, uq, shortfall, minimum = _weighted_tail(
+            utilities, weights, alpha)
+        expected_readiness: dict[str, float | None] = {}
+        readiness_quantile: dict[str, float | None] = {}
+        for exam in sorted(readiness_values):
+            values = readiness_values[exam]
+            if not values or sum(readiness_weights[exam]) <= 0.0:
+                expected_readiness[exam] = None
+                readiness_quantile[exam] = None
+                continue
+            r_mean, r_q, _, _ = _weighted_tail(
+                values, readiness_weights[exam], alpha)
+            expected_readiness[exam] = r_mean
+            readiness_quantile[exam] = r_q
+        results[label] = UncertaintyResult(
+            method=used_method, scenarios=len(scenarios),
+            seed=used_seed, success_probability=success,
+            missed_probability=q, quantile=alpha,
+            expected_utility=mean, utility_quantile=uq,
+            utility_expected_shortfall=shortfall,
+            min_utility=minimum,
+            expected_readiness=expected_readiness,
+            readiness_quantile=readiness_quantile)
+    return results
+
+
+def evaluate_plan_uncertainty(topics, plan, **kwargs
+                              ) -> UncertaintyResult:
+    """Score one plan under uncertain review success, offline.
+
+    Keyword arguments match `evaluate_plans_uncertainty`.
+    """
+    return evaluate_plans_uncertainty(
+        topics, {"plan": plan}, **kwargs)["plan"]
+
+
+def plan_after_missed_days(plan, missed_days) -> dict[str, list[int]]:
+    """The remaining plan after whole days are missed.
+
+    Sessions on missed days drop out and every other session keeps
+    its day. Removal only relaxes the daily cap, rest days, exam
+    deadlines, and the per-topic-per-day cap, so a feasible plan
+    stays feasible. The input plan is not modified.
+    """
+    missed = set()
+    for d in missed_days:
+        dv = _require_int(d, "missed day")
+        if dv < 0:
+            raise ValueError(f"missed day must be 0 or later, got {dv}")
+        missed.add(dv)
+    remaining: dict[str, list[int]] = {}
+    for name, days in plan.items():
+        kept = []
+        for d in days:
+            dv = _require_int(d, f"planned day for topic {name!r}")
+            if dv < 0:
+                raise ValueError(
+                    f"planned day for topic {name!r} must be 0 or "
+                    f"later, got {dv}")
+            if dv not in missed:
+                kept.append(dv)
+        remaining[name] = sorted(kept)
+    return remaining
+
+
+def build_plan_uncertain(topics, horizon, daily_cap, session_min,
+                         rest_days=None, start_day=0, as_of=None,
+                         model=None, caps=None, policies=None,
+                         success_probability=1.0,
+                         missed_probability=0.0, quantile=0.1,
+                         risk_weight=0.5, method="auto", seed=None,
+                         n_simulations=None,
+                         max_scenarios=MAX_UNCERTAINTY_SCENARIOS
+                         ) -> UncertainPlanResult:
+    """Build candidate plans and deploy one, chosen under uncertainty.
+
+    One candidate is built per objective policy (all four modes by
+    default) with the ordinary deterministic planner. Candidates
+    are scored offline under the same outcome scenarios on the one
+    common utility scale (the legacy weighted sum, with per-exam
+    readiness reported alongside), and the
+    deployed plan maximizes (1 - risk_weight) * expected utility
+    plus risk_weight * expected shortfall, with deterministic
+    tie-breaking toward the stronger tail, the higher expected
+    utility, fewer sessions, then the lexicographically smallest
+    plan. The returned plan itself carries no randomness. Nothing
+    activates by default: `build_plan` is unchanged, and the
+    scores are model estimates, not measured improvements.
+    """
+    risk = _require_finite(risk_weight, "risk_weight")
+    if not 0.0 <= risk <= 1.0:
+        raise ValueError(
+            f"risk_weight must be between 0 and 1, got {risk}")
+    if policies is None:
+        policies = [ObjectivePolicy.legacy(),
+                    ObjectivePolicy.normalized(),
+                    ObjectivePolicy(mode="min_readiness"),
+                    ObjectivePolicy(mode="lexicographic")]
+    policies = [_coerce_policy(p) for p in policies]
+    if not policies:
+        raise ValueError("give at least one objective policy")
+    rest = set(rest_days or ())
+    candidate_plans: dict[str, dict] = {}
+    for pol in policies:
+        plan, _ = build_plan(
+            topics, horizon, daily_cap, session_min, rest,
+            start_day=start_day, as_of=as_of, model=model, caps=caps,
+            policy=pol)
+        candidate_plans[pol.mode] = {
+            tp.name: sorted(plan.get(tp.name, [])) for tp in topics}
+    candidates = evaluate_plans_uncertainty(
+        topics, candidate_plans,
+        success_probability=success_probability,
+        missed_probability=missed_probability, quantile=quantile,
+        as_of=start_day if as_of is None else as_of, model=model,
+        method=method, seed=seed, n_simulations=n_simulations,
+        max_scenarios=max_scenarios)
+    def rank(label):
+        result = candidates[label]
+        plan = candidate_plans[label]
+        score = ((1.0 - risk) * result.expected_utility
+                 + risk * result.utility_expected_shortfall)
+        plan_key = tuple((name, tuple(plan[name]))
+                          for name in sorted(plan))
+        return (-score, -result.utility_expected_shortfall,
+                -result.expected_utility,
+                sum(len(days) for days in plan.values()),
+                plan_key, label)
+    chosen = min(candidate_plans, key=rank)
+    result = candidates[chosen]
+    score = ((1.0 - risk) * result.expected_utility
+             + risk * result.utility_expected_shortfall)
+    return UncertainPlanResult(
+        plan={k: list(v) for k, v in candidate_plans[chosen].items()},
+        chosen_policy=chosen, criterion_score=score,
+        risk_weight=risk, candidates=candidates,
+        candidate_plans=candidate_plans)
 
 
 def to_schedule(
