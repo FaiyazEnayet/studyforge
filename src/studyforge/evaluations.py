@@ -51,7 +51,12 @@ from __future__ import annotations
 
 import math
 
-from .memory import MIN_FIT_SAMPLES
+from .calibration import (
+    RecallObservation,
+    fit_personalized,
+    predictive_interval,
+)
+from .memory import MIN_FIT_SAMPLES, fit_stability, initial_stability
 from .models.base import (
     HistoryEvent,
     ModelProtocol,
@@ -738,3 +743,167 @@ def _leakage_checks(
          f"{checked} fits checked; every fitted state matches its "
          "train window"),
     ]
+
+
+# ----------------------------------------------------------------------
+# Personalization holdout (A12)
+# ----------------------------------------------------------------------
+
+def _observations_for(topic: str, domain, events) -> list:
+    """Usable (interval, recall) observations for one topic, day order."""
+    out = []
+    prev_day = None
+    for ev in sorted(events, key=lambda e: e.day):
+        if prev_day is not None and ev.outcome is not None:
+            interval = ev.day - prev_day
+            if interval > 0:
+                out.append(RecallObservation(
+                    interval=float(interval), recall=float(ev.outcome),
+                    kind="binary" if ev.binary else "fractional",
+                    topic=topic, domain=domain, day=ev.day))
+        prev_day = ev.day
+    return out
+
+
+def _brier_summary(records: list[dict], key: str) -> dict:
+    n = len(records)
+    if not n:
+        return {"n": 0, "brier": None, "mae": None}
+    return {
+        "n": n,
+        "brier": sum((r[key] - r["observed"]) ** 2
+                     for r in records) / n,
+        "mae": sum(abs(r[key] - r["observed"]) for r in records) / n,
+    }
+
+
+def _stratified(records: list[dict], key_fn) -> dict:
+    groups: dict[str, list[dict]] = {}
+    for r in records:
+        groups.setdefault(key_fn(r), []).append(r)
+    out: dict[str, dict] = {}
+    for label in sorted(groups):
+        bucket = groups[label]
+        n = len(bucket)
+        out[label] = {
+            "n": n,
+            "predicted": sum(r["personalized"] for r in bucket) / n,
+            "observed": sum(r["observed"] for r in bucket) / n,
+            "brier_personalized": sum(
+                (r["personalized"] - r["observed"]) ** 2
+                for r in bucket) / n,
+            "brier_default": sum(
+                (r["default"] - r["observed"]) ** 2
+                for r in bucket) / n,
+            "coverage": sum(1 for r in bucket if r["covered"]) / n,
+        }
+    return out
+
+
+def personalization_walk_forward(
+    topics: list[tuple[str, int, list[HistoryEvent]]],
+    domains: dict[str, str] | None = None,
+    label: str = "fixture_offline",
+) -> dict:
+    """Chronological expanding holdout for the shrunk estimator.
+
+    Every scoreable event (a recorded outcome after a positive
+    interval since the topic's previous event) is predicted once,
+    from fits using only observations strictly before its day, at
+    every hierarchy level. The personalized prediction is compared
+    on the same events against the difficulty default and the
+    legacy three-pair ``fit_stability``. The report carries the
+    sample size, Brier and MAE per contender, empirical coverage
+    of the 80 percent predictive interval, calibration bins, and
+    stratified calibration by outcome kind, interval bucket, and
+    domain, every stratum with its n. ``label`` marks the data
+    provenance; fixture results stay labelled fixture and offline.
+    """
+    domains = domains or {}
+    difficulty_of = {tid: d for tid, d, _ in topics}
+    obs_by_topic = {
+        tid: _observations_for(tid, domains.get(tid), events)
+        for tid, _, events in topics
+    }
+    scoreable = [o for obs in obs_by_topic.values() for o in obs]
+    scoreable.sort(key=lambda o: (o.day, o.topic or ""))
+    records: list[dict] = []
+    for target in scoreable:
+        tid = target.topic
+        domain = domains.get(tid)
+        own = obs_by_topic[tid]
+        domain_obs = [o for t, obs in obs_by_topic.items()
+                      if t != tid and domains.get(t) == domain
+                      and domain is not None for o in obs]
+        user_obs = [o for t, obs in obs_by_topic.items()
+                    if t != tid for o in obs]
+        fit = fit_personalized(
+            own, domain_observations=domain_obs,
+            user_observations=user_obs,
+            difficulty=difficulty_of[tid], cutoff_day=target.day)
+        default_S = initial_stability(difficulty_of[tid])
+        legacy_pairs = [(o.interval, o.recall) for o in own
+                        if o.day is not None and o.day < target.day]
+        legacy_S = fit_stability(legacy_pairs)
+        if legacy_S is None:
+            legacy_S = default_S
+        lo, hi = predictive_interval(
+            fit, target.interval, kind=target.kind, level=0.8)
+        records.append({
+            "topic": tid,
+            "domain": domain,
+            "day": target.day,
+            "interval": target.interval,
+            "kind": target.kind,
+            "observed": target.recall,
+            "personalized": math.exp(-target.interval / fit.S),
+            "default": math.exp(-target.interval / default_S),
+            "legacy": math.exp(-target.interval / legacy_S),
+            "fit_S": fit.S,
+            "fit_source": fit.source,
+            "fallback": fit.fallback,
+            "effective_n": fit.effective_n,
+            "interval_lo": lo,
+            "interval_hi": hi,
+            "covered": lo <= target.recall <= hi,
+        })
+    n = len(records)
+    bins = calibration_bins(
+        [r["personalized"] for r in records],
+        [r["observed"] for r in records]) if records else []
+
+    def _interval_bucket(r: dict) -> str:
+        t = r["interval"]
+        if t <= 1:
+            return "0-1d"
+        if t <= 3:
+            return "2-3d"
+        if t <= 7:
+            return "4-7d"
+        if t <= 14:
+            return "8-14d"
+        return "15+d"
+
+    return {
+        "label": label,
+        "n_scored": n,
+        "personalized": _brier_summary(records, "personalized"),
+        "default": _brier_summary(records, "default"),
+        "legacy": _brier_summary(records, "legacy"),
+        "coverage": {
+            "level": 0.8,
+            "n": n,
+            "empirical": (sum(1 for r in records if r["covered"]) / n
+                          if n else None),
+        },
+        "fallbacks": sum(1 for r in records if r["fallback"]),
+        "calibration_bins": bins,
+        "stratified": {
+            "by_kind": _stratified(records, lambda r: r["kind"]),
+            "by_interval": _stratified(records, _interval_bucket),
+            "by_domain": _stratified(
+                records, lambda r: r["domain"] or "no domain"),
+            "by_topic": _stratified(records, lambda r: r["topic"]),
+        },
+        "records": records,
+    }

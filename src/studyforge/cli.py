@@ -1051,6 +1051,102 @@ def cmd_knowledge(args: argparse.Namespace) -> None:
           "unchanged.")
 
 
+def cmd_calibration(args: argparse.Namespace) -> None:
+    """Report shrunk personalization estimates and the holdout verdict.
+
+    Read-only: per topic, the hierarchically shrunk stability (or
+    the documented prior it reverts to when the effective sample
+    is too small), its prior, and its evidence counts, then the
+    chronological holdout over the logged history judged by the
+    predeclared selection criterion. Nothing activates by
+    default: logging and planning keep their current behavior
+    whatever the verdict, and the stored state is unchanged.
+    """
+    from .calibration import (
+        RecallObservation,
+        fit_personalized,
+        select_personalization,
+    )
+    from .evaluations import personalization_walk_forward
+    from .models.base import HistoryEvent
+
+    state = st.load_state(args.state)
+    domains = {}
+    for tid in state["topics"]:
+        exams = _exams_of(state, tid)
+        domains[tid] = exams[0] if exams else None
+    obs_by_topic: dict[str, list] = {tid: [] for tid in state["topics"]}
+    events_by_topic: dict[str, list] = {tid: [] for tid in state["topics"]}
+    history = sorted(state.get("history", []),
+                     key=lambda h: (int(h["day"]), str(h.get("topic"))))
+    prev_day: dict[str, int] = {}
+    for h in history:
+        tid = h.get("topic")
+        if tid not in obs_by_topic:
+            continue
+        day = int(h["day"])
+        events_by_topic[tid].append(
+            HistoryEvent(day=day, outcome=h.get("recall")))
+        if tid in prev_day and h.get("recall") is not None:
+            interval = day - prev_day[tid]
+            if interval > 0:
+                obs_by_topic[tid].append(RecallObservation(
+                    interval=float(interval),
+                    recall=float(h["recall"]), kind="fractional",
+                    topic=tid, domain=domains[tid], day=day))
+        prev_day[tid] = day
+    print("Personalization calibration (shrunk estimates, "
+          "reported only):")
+    reported = 0
+    for tid in sorted(state["topics"],
+                      key=lambda i: state["topics"][i]["name"]):
+        own = obs_by_topic[tid]
+        if not own:
+            continue
+        reported += 1
+        domain_obs = [o for t, obs in obs_by_topic.items()
+                      if t != tid and domains[t] == domains[tid]
+                      and domains[tid] is not None for o in obs]
+        user_obs = [o for t, obs in obs_by_topic.items()
+                    if t != tid for o in obs]
+        fit = fit_personalized(
+            own, domain_observations=domain_obs,
+            user_observations=user_obs,
+            difficulty=state["topics"][tid]["difficulty"])
+        status = (f"reverts to the {fit.prior_source} prior"
+                  if fit.fallback else "shrunk topic fit")
+        print(f"- {state['topics'][tid]['name']}: S {fit.S:.2f} days "
+              f"({status}; prior {fit.prior_S:.2f} days from "
+              f"{fit.prior_source}; {fit.n} reports, effective "
+              f"sample {fit.effective_n:.1f}; 95% interval "
+              f"{fit.S_lo:.2f} to {fit.S_hi:.2f} days)")
+    if not reported:
+        print("- No recall observations logged yet; every topic "
+              "uses its difficulty default prior.")
+    topics = [(tid, state["topics"][tid]["difficulty"],
+               events_by_topic[tid]) for tid in state["topics"]]
+    report = personalization_walk_forward(
+        topics, domains={t: d for t, d in domains.items() if d},
+        label="logged_history")
+    verdict = select_personalization(report)
+    if report["n_scored"]:
+        print(f"Chronological holdout on logged history: "
+              f"n={report['n_scored']} scored events, Brier "
+              f"personalized {report['personalized']['brier']:.4f}, "
+              f"default {report['default']['brier']:.4f}, legacy "
+              f"{report['legacy']['brier']:.4f}; 80% interval "
+              f"coverage {report['coverage']['empirical']:.3f} "
+              f"(n={report['coverage']['n']}).")
+    else:
+        print("Chronological holdout on logged history: no scored "
+              "events yet.")
+    print(f"Selection verdict: {verdict['deployed']} "
+          f"({'personalization selected' if verdict['selected'] else 'personalization not selected'}; "
+          f"{'; '.join(verdict['reasons'])}).")
+    print("Reported only: logging and planning are unchanged, and "
+          "the stored state is unchanged.")
+
+
 def cmd_export(args: argparse.Namespace) -> None:
     state = st.load_state(args.state)
     cfg = state["config"]
@@ -1235,6 +1331,13 @@ def build_parser() -> argparse.ArgumentParser:
              "items and gate status from logged history, without "
              "changing the stored plan")
     pk.set_defaults(func=cmd_knowledge)
+
+    pcal = sub.add_parser(
+        "calibration",
+        help="report shrunk personalization estimates, priors, "
+             "effective sample sizes, and the chronological "
+             "holdout verdict, without changing stored state")
+    pcal.set_defaults(func=cmd_calibration)
 
     pe = sub.add_parser("export", help="export the plan to CSV or Markdown")
     pe.add_argument("--format", choices=["csv", "md"], required=True)
