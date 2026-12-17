@@ -17,6 +17,7 @@ from .activities import (
     apply_activity,
 )
 from .explain import explain_plan, explanation_to_json
+from .knowledge import KnowledgeGraph
 from .memory import TopicState, initial_stability
 from .models import DEFAULT_MODEL, get_model, get_model_by_version, list_models
 from .planner import (
@@ -323,6 +324,23 @@ def cmd_plan(args: argparse.Namespace) -> None:
 def cmd_log(args: argparse.Namespace) -> None:
     state = st.load_state(args.state)
     tid = _resolve_topic(state, args.topic)
+    if args.knowledge_item is not None:
+        # The session practiced a declared multi-skill item; that
+        # record is the linked evidence the prerequisite gate
+        # reports. It must name an item the knowledge block
+        # declares, so evidence is never attached to a guess.
+        raw = state["config"].get("knowledge")
+        if not raw:
+            raise SystemExit(
+                "--knowledge-item needs a 'knowledge' block in the "
+                "exams file declaring the item and its skills")
+        graph = KnowledgeGraph.from_dict(
+            raw, known_topic_ids=set(state["topics"]))
+        if args.knowledge_item not in {i.id for i in graph.items}:
+            raise SystemExit(
+                f"unknown knowledge item {args.knowledge_item!r}; "
+                "declared items: "
+                + ", ".join(i.id for i in graph.items))
     if args.recall is not None and not 0.0 <= args.recall <= 1.0:
         raise SystemExit("--recall must be between 0 and 1")
     if args.minutes <= 0:
@@ -381,6 +399,7 @@ def cmd_log(args: argparse.Namespace) -> None:
                 and h.get("minutes") == args.minutes
                 and h.get("recall") == args.recall
                 and h.get("item") == args.item
+                and h.get("knowledge_item") == args.knowledge_item
                 and h.get("assistance") == args.assistance
                 and h.get("feedback") == args.feedback
                 and (not explicit or recorded_kind == args.activity)):
@@ -428,6 +447,8 @@ def cmd_log(args: argparse.Namespace) -> None:
         "item": args.item,
         "assistance": args.assistance, "feedback": args.feedback,
     }
+    if args.knowledge_item is not None:
+        entry["knowledge_item"] = args.knowledge_item
     reconciled = _reconcile_log(state, today, tid, args.minutes)
     if reconciled is not None:
         entry["session_id"], entry["planned_minutes"] = reconciled
@@ -956,6 +977,50 @@ def cmd_compare_durations(args: argparse.Namespace) -> None:
           "stored plan is unchanged.")
 
 
+def cmd_knowledge(args: argparse.Namespace) -> None:
+    """Report the declared prerequisite structure and gate status.
+
+    Read-only observability (A11 part 1): the skill DAG in
+    topological order, each item with the skills it requires, and
+    whether the conservative prerequisite gate is satisfied by the
+    logged history, direct activity and linked evidence reported
+    separately. No cross-skill benefit is modeled, and the stored
+    plan and state are never changed.
+    """
+    state = st.load_state(args.state)
+    raw = state["config"].get("knowledge")
+    if not raw:
+        print("No knowledge block declared in this state; add a "
+              "'knowledge' block with skills, prerequisites and "
+              "items to the exams file to observe prerequisite "
+              "structure. Planning is unchanged without one.")
+        return
+    graph = KnowledgeGraph.from_dict(
+        raw, known_topic_ids=set(state["topics"]))
+    report = graph.observability_report(state.get("history", []))
+    print(f"Knowledge structure: {report['skills']} skills, "
+          f"{report['prerequisite_edges']} prerequisite edges, "
+          f"{report['items']} items.")
+    print("Skill order (prerequisites first): "
+          + ", ".join(report["topological_order"]))
+    for gate in report["gates"]:
+        skills = ", ".join(graph.skills_for_item(gate["item"]))
+        if gate["allowed"]:
+            status = "gate satisfied"
+        else:
+            status = ("gate not satisfied, missing prerequisite "
+                      "activity for: " + ", ".join(gate["missing"]))
+        print(f"- {gate['item']} (requires {skills}): {status}")
+        for pre in gate["prerequisites"]:
+            print(f"    {pre['skill']}: {pre['direct_activity']} "
+                  f"direct, {pre['linked_evidence']} linked "
+                  f"evidence, {pre['total_activity']} total "
+                  f"(needs {gate['min_prerequisite_activity']})")
+    print("Gate evidence is reported as counts and sources only; "
+          "no cross-skill benefit is modeled. The stored plan is "
+          "unchanged.")
+
+
 def cmd_export(args: argparse.Namespace) -> None:
     state = st.load_state(args.state)
     cfg = state["config"]
@@ -1046,6 +1111,11 @@ def build_parser() -> argparse.ArgumentParser:
     pl.add_argument("--item", choices=list(ITEM_NOVELTY), default=None,
                     help="whether the practiced item was new ('novel', "
                          "a transfer test) or a repeat ('repeated')")
+    pl.add_argument("--knowledge-item", default=None,
+                    help="ID of the declared multi-skill item this "
+                         "session practiced (from the exams file "
+                         "'knowledge' block); recorded as linked "
+                         "evidence for the prerequisite gate")
     pl.add_argument("--feedback", action="store_true",
                     help="corrective feedback followed this session")
     pl.add_argument("--assistance", action="store_true",
@@ -1128,6 +1198,13 @@ def build_parser() -> argparse.ArgumentParser:
                     help="memory model for planning (default: the "
                          "model stored on the state)")
     pd.set_defaults(func=cmd_compare_durations)
+
+    pk = sub.add_parser(
+        "knowledge",
+        help="report the declared prerequisite DAG, multi-skill "
+             "items and gate status from logged history, without "
+             "changing the stored plan")
+    pk.set_defaults(func=cmd_knowledge)
 
     pe = sub.add_parser("export", help="export the plan to CSV or Markdown")
     pe.add_argument("--format", choices=["csv", "md"], required=True)
