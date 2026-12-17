@@ -1,0 +1,113 @@
+{
+  "consent_cleared_real": {
+    "datasets": [],
+    "metrics": null,
+    "n": 0,
+    "note": "no consent-cleared real observation set exists in this repository; the category stays empty until one is contributed with its consent and provenance recorded",
+    "observed_behavior": false,
+    "status": "not_measured"
+  },
+  "dataset_checksum": "c2e693cd8c35a92a516078f571332a7c90922d33fd620325741b511a4c43c07c",
+  "datasets": [
+    {
+      "category": "correctness",
+      "checksum": "6457214d15947fb1e18a505fba58f472a38271ffea4a08fe2872dbac14423d2e",
+      "id": "correctness_known_answers",
+      "label": "hand-known metric and recall answers",
+      "n": 4,
+      "observed_behavior": false,
+      "provenance": "fixture"
+    },
+    {
+      "category": "exact_oracle",
+      "checksum": "07ffb98d79e3d78df16647988820232482f449512a0ca59c80cce7f23574a61c",
+      "id": "tight_shared_deadline",
+      "label": "fixed oracle-solvable planning fixture",
+      "n": 2,
+      "observed_behavior": false,
+      "provenance": "fixture"
+    },
+    {
+      "category": "exact_oracle",
+      "checksum": "0b6e62c4c194a5fe240029705132ce4e9e9bb0138f7303f6b9a1829b736ae300",
+      "id": "adversarial_shared_deadlines",
+      "label": "fixed oracle-solvable planning fixture",
+      "n": 3,
+      "observed_behavior": false,
+      "provenance": "fixture"
+    },
+    {
+      "category": "exact_oracle",
+      "checksum": "c1289ec616b7c55a7a8b5e0dd98f58f29535db177930037d97302c1de1def80a",
+      "id": "shared_topic_two_exams",
+      "label": "fixed oracle-solvable planning fixture",
+      "n": 2,
+      "observed_behavior": false,
+      "provenance": "fixture"
+    },
+    {
+      "category": "exact_oracle",
+      "checksum": "5b45cf98e872c65699d5ae2a0fbb758981478dd41381097e1dcb1dc046309e57",
+      "id": "rest_day_and_caps",
+      "label": "fixed oracle-solvable planning fixture",
+      "n": 3,
+      "observed_behavior": false,
+      "provenance": "fixture"
+    },
+    {
+      "category": "exact_oracle",
+      "checksum": "248ecf9be67c6d97035559119137220e482b23ff5bf9cc5f617d016129c49f70",
+      "id": "prior_reviews",
+      "label": "fixed oracle-solvable planning fixture",
+      "n": 2,
+      "observed_behavior": false,
+      "provenance": "fixture"
+    },
+    {
+      "category": "adversarial",
+      "checksum": "8ad52aa8e40c0c7b5b36193d69ac64b7d32855da1920f70284d33ec77c6b4510",
+      "id": "adversarial_inputs",
+      "label": "invalid prediction and exact-adapter refusal",
+      "n": 2,
+      "observed_behavior": false,
+      "provenance": "fixture"
+    },
+    {
+      "category": "scalability",
+      "checksum": "73a8be2d1311d57d5df9456508787dd11b4ac6c6521a935f72bd1afd24876c69",
+      "id": "larger_adversarial_shared_deadlines",
+      "label": "fixed larger planning instance",
+      "n": 10,
+      "observed_behavior": false,
+      "provenance": "fixture"
+    },
+    {
+      "category": "scalability",
+      "checksum": "00492b564ae1c0d4ebed9d6758218ca55f0ac03b6a5d9ab57607d8416543e39b",
+      "id": "larger_tight_shared_deadlines",
+      "label": "fixed larger planning instance",
+      "n": 12,
+      "observed_behavior": false,
+      "provenance": "fixture"
+    },
+    {
+      "category": "scalability",
+      "checksum": "30e77a24f31fe54ddaab259f2f6b95d20d2897db5697552a5b4387575b78cea7",
+      "id": "larger_long_horizon",
+      "label": "fixed larger planning instance",
+      "n": 9,
+      "observed_behavior": false,
+      "provenance": "fixture"
+    },
+    {
+      "category": "chronological_predictive",
+      "checksum": "4685cc0dbb417e99f45e006940b504b4f85efd08e89e153d20d6de35812aae82",
+      "id": "chronological_offline_fixture",
+      "label": "offline simulation, seed 15, days 0 to 82",
+      "n": 72,
+      "observed_behavior": false,
+      "provenance": "offline_simulation"
+    }
+  ],
+  "schema": "studyforge-evidence/1.0"
+}
