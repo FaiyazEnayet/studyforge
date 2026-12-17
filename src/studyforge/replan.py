@@ -46,6 +46,7 @@ import copy
 import json
 
 from . import state as st
+from .knowledge import KnowledgeGraph
 from .memory import initial_stability
 from .models import get_model, get_model_by_version
 from .planner import ObjectivePolicy, PlanTopic, build_plan
@@ -233,11 +234,27 @@ def _build(state: dict, as_of: int, event_ids, weights,
     topics = _topics_for(state, memory, weights, model, as_of,
                          event_ids=event_ids)
     horizon = max(t.latest_exam_day for t in topics)
+    raw_knowledge = state["config"].get("knowledge")
+    graph = (KnowledgeGraph.from_dict(
+        raw_knowledge, known_topic_ids=set(state["topics"]))
+        if raw_knowledge else None)
+    # Gate evidence follows the same event scope as the replay:
+    # a counterfactual without the new observations does not get
+    # to count them as prerequisite activity either.
+    gate_history = [
+        h for h in state.get("history", [])
+        if isinstance(h, dict)
+        and isinstance(h.get("day"), int)
+        and not isinstance(h.get("day"), bool)
+        and h["day"] <= as_of
+        and (event_ids is None
+             or _event_identity(h) in event_ids)]
     plan, objective = build_plan(
         topics, horizon, availability["daily_cap"],
         availability["session_minutes"],
         set(availability["rest_days"]), start_day=as_of, seed=0,
-        as_of=as_of, model=model, policy=policy)
+        as_of=as_of, model=model, policy=policy, knowledge=graph,
+        knowledge_history=gate_history)
     remaining = {name: sorted(days) for name, days in plan.items()}
     for topic in topics:
         remaining.setdefault(topic.name, [])

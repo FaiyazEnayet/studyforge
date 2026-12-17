@@ -268,6 +268,19 @@ def _print_schedule(state: dict, sched: dict[int, list[tuple[str, int]]],
                 print(f"  {",".join(_exams_of(state, name))} / {name}: {minutes} min")
 
 
+def _knowledge_graph(state: dict):
+    """The declared prerequisite graph, or None when undeclared.
+
+    Declaring a knowledge block is the opt-in to planner gating;
+    without one every plan is built exactly as before.
+    """
+    raw = state["config"].get("knowledge")
+    if not raw:
+        return None
+    return KnowledgeGraph.from_dict(
+        raw, known_topic_ids=set(state["topics"]))
+
+
 def _objective_of(state: dict, plan_days: dict[str, list[int]]) -> float:
     from .planner import objective
 
@@ -298,10 +311,13 @@ def cmd_plan(args: argparse.Namespace) -> None:
     topics = _plan_topics(state, model=model)
     horizon = max(t.latest_exam_day for t in topics)
     rest = set(cfg["rest_days"])
+    stats: dict = {}
     plan, obj = build_plan(
         topics, horizon, cfg["daily_budget_minutes"],
         cfg["session_minutes"], rest, start_day=0, seed=args.seed,
-        model=model, policy=policy,
+        model=model, policy=policy, stats=stats,
+        knowledge=_knowledge_graph(state),
+        knowledge_history=state.get("history", []),
     )
     sched = to_schedule(plan, cfg["session_minutes"])
     _store_plan(state, sched)
@@ -318,6 +334,14 @@ def cmd_plan(args: argparse.Namespace) -> None:
     print(f"Model: {model.version}")
     print(f"Budget: {cfg['daily_budget_minutes']} min/day, "
           f"sessions of {cfg['session_minutes']} min")
+    gate = stats.get("knowledge_gate")
+    if gate is not None:
+        print(
+            "Knowledge gate: prerequisite activity comes first; "
+            f"{len(gate['deferred'])} sessions deferred, "
+            f"{len(gate['pulled_forward'])} pulled forward, "
+            f"{len(gate['dropped'])} dropped, and no cross-skill "
+            "benefit is modeled.")
     _print_schedule(state, sched, horizon, rest)
 
 
@@ -524,11 +548,14 @@ def _rebuild(state: dict, today: int, seed: int,
     topics = _plan_topics(state, model=model)
     horizon = max(t.latest_exam_day for t in topics)
     rest = set(cfg["rest_days"])
+    graph = _knowledge_graph(state)
+    history = state.get("history", [])
     if not extra:
         plan, obj = build_plan(
             topics, horizon, cfg["daily_budget_minutes"],
             cfg["session_minutes"], rest, start_day=today, seed=seed,
-            model=model, policy=policy,
+            model=model, policy=policy, knowledge=graph,
+            knowledge_history=history,
         )
         return plan, obj, horizon
     caps = {d: cfg["daily_budget_minutes"] + extra.get(d, 0)
@@ -536,7 +563,8 @@ def _rebuild(state: dict, today: int, seed: int,
     plan, obj = build_what_if_plan(
         topics, horizon, cfg["daily_budget_minutes"],
         cfg["session_minutes"], rest, start_day=today, seed=seed,
-        model=model, caps=caps, policy=policy, incumbent=incumbent)
+        model=model, caps=caps, policy=policy, incumbent=incumbent,
+        knowledge=graph, knowledge_history=history)
     return plan, obj, horizon
 
 
@@ -980,20 +1008,22 @@ def cmd_compare_durations(args: argparse.Namespace) -> None:
 def cmd_knowledge(args: argparse.Namespace) -> None:
     """Report the declared prerequisite structure and gate status.
 
-    Read-only observability (A11 part 1): the skill DAG in
-    topological order, each item with the skills it requires, and
-    whether the conservative prerequisite gate is satisfied by the
-    logged history, direct activity and linked evidence reported
-    separately. No cross-skill benefit is modeled, and the stored
-    plan and state are never changed.
+    Read-only: the skill DAG in topological order, each item with
+    the skills it requires, and whether the conservative
+    prerequisite gate is satisfied by the logged history, direct
+    activity and linked evidence reported separately. The same
+    gate times planned sessions when a knowledge block is
+    declared. No cross-skill benefit is modeled, and this command
+    never changes the stored plan or state.
     """
     state = st.load_state(args.state)
     raw = state["config"].get("knowledge")
     if not raw:
         print("No knowledge block declared in this state; add a "
               "'knowledge' block with skills, prerequisites and "
-              "items to the exams file to observe prerequisite "
-              "structure. Planning is unchanged without one.")
+              "items to the exams file to gate planned sessions "
+              "on prerequisite activity. Planning is unchanged "
+              "without one.")
         return
     graph = KnowledgeGraph.from_dict(
         raw, known_topic_ids=set(state["topics"]))
