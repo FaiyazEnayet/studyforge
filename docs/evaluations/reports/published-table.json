@@ -1,0 +1,915 @@
+{
+  "categories": {
+    "adversarial": {
+      "cases": [
+        "invalid_prediction",
+        "larger_adversarial_shared_deadlines",
+        "larger_tight_shared_deadlines",
+        "larger_long_horizon"
+      ],
+      "observed_behavior": false,
+      "provenance": "fixture"
+    },
+    "chronological_predictive": {
+      "excluded": [
+        {
+          "model": "fsrs-adapter/1.0",
+          "reason": "FSRS fits item-level binary outcomes only: event on day 0 has no item id or is not marked binary; use the exponential or HLR model for topic-level fractional recall"
+        }
+      ],
+      "models": [
+        "constant/1.0",
+        "exponential-default/1.0",
+        "exponential/1.0"
+      ],
+      "observed_behavior": false,
+      "period_days": [
+        0,
+        82
+      ],
+      "provenance": "offline_simulation",
+      "seed": 15
+    },
+    "consent_cleared_real": {
+      "datasets": [],
+      "metrics": null,
+      "n": 0,
+      "note": "no consent-cleared real observation set exists in this repository; the category stays empty until one is contributed with its consent and provenance recorded",
+      "observed_behavior": false,
+      "provenance": "not_measured",
+      "status": "not_measured"
+    },
+    "correctness": {
+      "cases": [
+        "metric_known_answers",
+        "recall_known_answer"
+      ],
+      "observed_behavior": false,
+      "provenance": "fixture"
+    },
+    "exact_oracle": {
+      "cases": [
+        {
+          "assignments_considered": 1024,
+          "feasible_assignments": 243,
+          "fingerprint": "07ffb98d79e3d78df16647988820232482f449512a0ca59c80cce7f23574a61c",
+          "instance": "tight_shared_deadline",
+          "optimum": 1.5817761235172605
+        },
+        {
+          "assignments_considered": 8192,
+          "feasible_assignments": 576,
+          "fingerprint": "0b6e62c4c194a5fe240029705132ce4e9e9bb0138f7303f6b9a1829b736ae300",
+          "instance": "adversarial_shared_deadlines",
+          "optimum": 2.636769503419259
+        },
+        {
+          "assignments_considered": 1024,
+          "feasible_assignments": 324,
+          "fingerprint": "c1289ec616b7c55a7a8b5e0dd98f58f29535db177930037d97302c1de1def80a",
+          "instance": "shared_topic_two_exams",
+          "optimum": 1.5154087557622846
+        },
+        {
+          "assignments_considered": 34992,
+          "feasible_assignments": 2400,
+          "fingerprint": "5b45cf98e872c65699d5ae2a0fbb758981478dd41381097e1dcb1dc046309e57",
+          "instance": "rest_day_and_caps",
+          "optimum": 0.7804052668170303
+        },
+        {
+          "assignments_considered": 6561,
+          "feasible_assignments": 1296,
+          "fingerprint": "248ecf9be67c6d97035559119137220e482b23ff5bf9cc5f617d016129c49f70",
+          "instance": "prior_reviews",
+          "optimum": 1.5423011338799326
+        }
+      ],
+      "observed_behavior": false,
+      "provenance": "fixture"
+    },
+    "scalability": {
+      "observed_behavior": false,
+      "profiles": [
+        {
+          "fingerprint": "73a8be2d1311d57d5df9456508787dd11b4ac6c6521a935f72bd1afd24876c69",
+          "horizon": 14,
+          "instance": "larger_adversarial_shared_deadlines",
+          "planner_expansions": 3798,
+          "runtime_s": 0.09744272299997192,
+          "sessions": 24,
+          "topics": 10
+        },
+        {
+          "fingerprint": "00492b564ae1c0d4ebed9d6758218ca55f0ac03b6a5d9ab57607d8416543e39b",
+          "horizon": 14,
+          "instance": "larger_tight_shared_deadlines",
+          "planner_expansions": 4594,
+          "runtime_s": 0.1053665000000592,
+          "sessions": 24,
+          "topics": 12
+        },
+        {
+          "fingerprint": "30e77a24f31fe54ddaab259f2f6b95d20d2897db5697552a5b4387575b78cea7",
+          "horizon": 21,
+          "instance": "larger_long_horizon",
+          "planner_expansions": 19077,
+          "runtime_s": 0.4436181469999383,
+          "sessions": 57,
+          "topics": 9
+        }
+      ],
+      "provenance": "fixture"
+    }
+  },
+  "failures": [
+    {
+      "case": "tight_shared_deadline",
+      "category": "exact_oracle",
+      "detail": "greedy gap to oracle optimum 0.081418 on this fixture"
+    },
+    {
+      "case": "adversarial_shared_deadlines",
+      "category": "exact_oracle",
+      "detail": "greedy gap to oracle optimum 0.290217 on this fixture"
+    },
+    {
+      "case": "larger_adversarial_shared_deadlines",
+      "category": "adversarial",
+      "detail": "exact adapter refusal shown: exact adapter domain too large for 'larger_adversarial_shared_deadlines': 114 candidate slots exceeds the bound of 40; the exact bound applies only to small enumerated domains, so use a competing solver at a fixed expansion budget for larger instances"
+    },
+    {
+      "case": "larger_tight_shared_deadlines",
+      "category": "adversarial",
+      "detail": "exact adapter refusal shown: exact adapter domain too large for 'larger_tight_shared_deadlines': 126 candidate slots exceeds the bound of 40; the exact bound applies only to small enumerated domains, so use a competing solver at a fixed expansion budget for larger instances"
+    },
+    {
+      "case": "larger_long_horizon",
+      "category": "adversarial",
+      "detail": "exact adapter refusal shown: exact adapter domain too large for 'larger_long_horizon': 161 candidate slots exceeds the bound of 40; the exact bound applies only to small enumerated domains, so use a competing solver at a fixed expansion budget for larger instances"
+    },
+    {
+      "case": "exponential-default/1.0",
+      "category": "chronological_predictive",
+      "detail": "brier 0.271853 does not beat the constant baseline 0.247621 on this offline fixture; the forward path is judgement on consent-cleared logs, which do not exist here yet"
+    },
+    {
+      "case": "exponential/1.0",
+      "category": "chronological_predictive",
+      "detail": "brier 0.275682 does not beat the constant baseline 0.247621 on this offline fixture; the forward path is judgement on consent-cleared logs, which do not exist here yet"
+    },
+    {
+      "case": "fsrs-adapter/1.0",
+      "category": "chronological_predictive",
+      "detail": "model excluded, shown not hidden: FSRS fits item-level binary outcomes only: event on day 0 has no item id or is not marked binary; use the exponential or HLR model for topic-level fractional recall"
+    }
+  ],
+  "metadata": {
+    "command": "python benchmarks/evidence_pack.py --check",
+    "commit_hash": "eab128d19da9bcb7b85b113a0767a64d0e2f2fb5",
+    "comparison_baselines": [
+      "greedy",
+      "planner",
+      "brute_force_oracle_optimum",
+      "constant/1.0",
+      "exponential-default/1.0"
+    ],
+    "dataset_checksum": "c2e693cd8c35a92a516078f571332a7c90922d33fd620325741b511a4c43c07c",
+    "dependency_lock": "absent",
+    "dependency_versions": {
+      "beautifulsoup4": "4.15.0",
+      "numpy": "2.5.5",
+      "pytest": "9.2.0",
+      "pyyaml": "6.0.5"
+    },
+    "evaluation_period": {
+      "chronological_fixture_days": [
+        0,
+        82
+      ],
+      "real_observations": "not_measured"
+    },
+    "model_versions": [
+      "constant/1.0",
+      "exponential-default/1.0",
+      "exponential/1.0",
+      "fsrs-adapter/1.0",
+      "hlr/1.0"
+    ],
+    "package_version": "1.2.0",
+    "python_version": "3.12.3",
+    "random_seed_policy": "offline simulations only: the chronological fixture draws binary outcomes with random.Random(15), once, in topic order alpha, beta, gamma; solvers, the oracle and the metrics are deterministic and use no random seed; no seed was selected on results",
+    "release_action": "none",
+    "runtime_environment": {
+      "executable": "python",
+      "platform": "Linux-7.0.0-57-generic-x86_64-with-glibc2.39",
+      "python_implementation": "CPython"
+    },
+    "smoke_command": "python benchmarks/evidence_pack.py --quick"
+  },
+  "schema": "studyforge-evidence/1.0",
+  "table": [
+    {
+      "baseline": "hand_computed",
+      "case": "metric_known_answers",
+      "category": "correctness",
+      "metric": "brier",
+      "provenance": "fixture",
+      "tolerance": 1e-12,
+      "value": 0.25
+    },
+    {
+      "baseline": "hand_computed",
+      "case": "metric_known_answers",
+      "category": "correctness",
+      "metric": "log_loss",
+      "provenance": "fixture",
+      "tolerance": 1e-12,
+      "value": 0.6931471805599453
+    },
+    {
+      "baseline": "hand_computed",
+      "case": "metric_known_answers",
+      "category": "correctness",
+      "metric": "mae",
+      "provenance": "fixture",
+      "tolerance": 1e-12,
+      "value": 0.5
+    },
+    {
+      "baseline": "hand_computed",
+      "case": "recall_known_answer",
+      "category": "correctness",
+      "metric": "recall",
+      "provenance": "fixture",
+      "tolerance": 1e-12,
+      "value": 0.36787944117144233
+    },
+    {
+      "baseline": "brute_force_oracle_optimum",
+      "case": "tight_shared_deadline",
+      "category": "exact_oracle",
+      "metric": "optimum",
+      "provenance": "fixture",
+      "tolerance": 1e-09,
+      "value": 1.5817761235172605
+    },
+    {
+      "baseline": "brute_force_oracle_optimum",
+      "case": "tight_shared_deadline",
+      "category": "exact_oracle",
+      "metric": "exact_gap",
+      "provenance": "fixture",
+      "tolerance": 1e-09,
+      "value": 0.0
+    },
+    {
+      "baseline": "brute_force_oracle_optimum",
+      "case": "tight_shared_deadline",
+      "category": "exact_oracle",
+      "metric": "exact_objective",
+      "provenance": "fixture",
+      "tolerance": 1e-09,
+      "value": 1.5817761235172605
+    },
+    {
+      "baseline": "brute_force_oracle_optimum",
+      "case": "tight_shared_deadline",
+      "category": "exact_oracle",
+      "metric": "greedy_gap",
+      "provenance": "fixture",
+      "tolerance": 1e-09,
+      "value": 0.0814180037798633
+    },
+    {
+      "baseline": "brute_force_oracle_optimum",
+      "case": "tight_shared_deadline",
+      "category": "exact_oracle",
+      "metric": "greedy_objective",
+      "provenance": "fixture",
+      "tolerance": 1e-09,
+      "value": 1.5003581197373972
+    },
+    {
+      "baseline": "brute_force_oracle_optimum",
+      "case": "tight_shared_deadline",
+      "category": "exact_oracle",
+      "metric": "mixed_gap",
+      "provenance": "fixture",
+      "tolerance": 1e-09,
+      "value": 0.0
+    },
+    {
+      "baseline": "brute_force_oracle_optimum",
+      "case": "tight_shared_deadline",
+      "category": "exact_oracle",
+      "metric": "mixed_objective",
+      "provenance": "fixture",
+      "tolerance": 1e-09,
+      "value": 1.5817761235172605
+    },
+    {
+      "baseline": "brute_force_oracle_optimum",
+      "case": "tight_shared_deadline",
+      "category": "exact_oracle",
+      "metric": "planner_gap",
+      "provenance": "fixture",
+      "tolerance": 1e-09,
+      "value": 0.0
+    },
+    {
+      "baseline": "brute_force_oracle_optimum",
+      "case": "tight_shared_deadline",
+      "category": "exact_oracle",
+      "metric": "planner_objective",
+      "provenance": "fixture",
+      "tolerance": 1e-09,
+      "value": 1.5817761235172605
+    },
+    {
+      "baseline": "brute_force_oracle_optimum",
+      "case": "adversarial_shared_deadlines",
+      "category": "exact_oracle",
+      "metric": "optimum",
+      "provenance": "fixture",
+      "tolerance": 1e-09,
+      "value": 2.636769503419259
+    },
+    {
+      "baseline": "brute_force_oracle_optimum",
+      "case": "adversarial_shared_deadlines",
+      "category": "exact_oracle",
+      "metric": "exact_gap",
+      "provenance": "fixture",
+      "tolerance": 1e-09,
+      "value": 0.0
+    },
+    {
+      "baseline": "brute_force_oracle_optimum",
+      "case": "adversarial_shared_deadlines",
+      "category": "exact_oracle",
+      "metric": "exact_objective",
+      "provenance": "fixture",
+      "tolerance": 1e-09,
+      "value": 2.636769503419259
+    },
+    {
+      "baseline": "brute_force_oracle_optimum",
+      "case": "adversarial_shared_deadlines",
+      "category": "exact_oracle",
+      "metric": "greedy_gap",
+      "provenance": "fixture",
+      "tolerance": 1e-09,
+      "value": 0.29021668914622234
+    },
+    {
+      "baseline": "brute_force_oracle_optimum",
+      "case": "adversarial_shared_deadlines",
+      "category": "exact_oracle",
+      "metric": "greedy_objective",
+      "provenance": "fixture",
+      "tolerance": 1e-09,
+      "value": 2.3465528142730365
+    },
+    {
+      "baseline": "brute_force_oracle_optimum",
+      "case": "adversarial_shared_deadlines",
+      "category": "exact_oracle",
+      "metric": "mixed_gap",
+      "provenance": "fixture",
+      "tolerance": 1e-09,
+      "value": 0.0
+    },
+    {
+      "baseline": "brute_force_oracle_optimum",
+      "case": "adversarial_shared_deadlines",
+      "category": "exact_oracle",
+      "metric": "mixed_objective",
+      "provenance": "fixture",
+      "tolerance": 1e-09,
+      "value": 2.636769503419259
+    },
+    {
+      "baseline": "brute_force_oracle_optimum",
+      "case": "adversarial_shared_deadlines",
+      "category": "exact_oracle",
+      "metric": "planner_gap",
+      "provenance": "fixture",
+      "tolerance": 1e-09,
+      "value": 0.0
+    },
+    {
+      "baseline": "brute_force_oracle_optimum",
+      "case": "adversarial_shared_deadlines",
+      "category": "exact_oracle",
+      "metric": "planner_objective",
+      "provenance": "fixture",
+      "tolerance": 1e-09,
+      "value": 2.636769503419259
+    },
+    {
+      "baseline": "brute_force_oracle_optimum",
+      "case": "shared_topic_two_exams",
+      "category": "exact_oracle",
+      "metric": "optimum",
+      "provenance": "fixture",
+      "tolerance": 1e-09,
+      "value": 1.5154087557622846
+    },
+    {
+      "baseline": "brute_force_oracle_optimum",
+      "case": "shared_topic_two_exams",
+      "category": "exact_oracle",
+      "metric": "exact_gap",
+      "provenance": "fixture",
+      "tolerance": 1e-09,
+      "value": 0.0
+    },
+    {
+      "baseline": "brute_force_oracle_optimum",
+      "case": "shared_topic_two_exams",
+      "category": "exact_oracle",
+      "metric": "exact_objective",
+      "provenance": "fixture",
+      "tolerance": 1e-09,
+      "value": 1.5154087557622846
+    },
+    {
+      "baseline": "brute_force_oracle_optimum",
+      "case": "shared_topic_two_exams",
+      "category": "exact_oracle",
+      "metric": "greedy_gap",
+      "provenance": "fixture",
+      "tolerance": 1e-09,
+      "value": 0.0
+    },
+    {
+      "baseline": "brute_force_oracle_optimum",
+      "case": "shared_topic_two_exams",
+      "category": "exact_oracle",
+      "metric": "greedy_objective",
+      "provenance": "fixture",
+      "tolerance": 1e-09,
+      "value": 1.5154087557622846
+    },
+    {
+      "baseline": "brute_force_oracle_optimum",
+      "case": "shared_topic_two_exams",
+      "category": "exact_oracle",
+      "metric": "mixed_gap",
+      "provenance": "fixture",
+      "tolerance": 1e-09,
+      "value": 0.0
+    },
+    {
+      "baseline": "brute_force_oracle_optimum",
+      "case": "shared_topic_two_exams",
+      "category": "exact_oracle",
+      "metric": "mixed_objective",
+      "provenance": "fixture",
+      "tolerance": 1e-09,
+      "value": 1.5154087557622846
+    },
+    {
+      "baseline": "brute_force_oracle_optimum",
+      "case": "shared_topic_two_exams",
+      "category": "exact_oracle",
+      "metric": "planner_gap",
+      "provenance": "fixture",
+      "tolerance": 1e-09,
+      "value": 0.0
+    },
+    {
+      "baseline": "brute_force_oracle_optimum",
+      "case": "shared_topic_two_exams",
+      "category": "exact_oracle",
+      "metric": "planner_objective",
+      "provenance": "fixture",
+      "tolerance": 1e-09,
+      "value": 1.5154087557622846
+    },
+    {
+      "baseline": "brute_force_oracle_optimum",
+      "case": "rest_day_and_caps",
+      "category": "exact_oracle",
+      "metric": "optimum",
+      "provenance": "fixture",
+      "tolerance": 1e-09,
+      "value": 0.7804052668170303
+    },
+    {
+      "baseline": "brute_force_oracle_optimum",
+      "case": "rest_day_and_caps",
+      "category": "exact_oracle",
+      "metric": "exact_gap",
+      "provenance": "fixture",
+      "tolerance": 1e-09,
+      "value": 0.0
+    },
+    {
+      "baseline": "brute_force_oracle_optimum",
+      "case": "rest_day_and_caps",
+      "category": "exact_oracle",
+      "metric": "exact_objective",
+      "provenance": "fixture",
+      "tolerance": 1e-09,
+      "value": 0.7804052668170303
+    },
+    {
+      "baseline": "brute_force_oracle_optimum",
+      "case": "rest_day_and_caps",
+      "category": "exact_oracle",
+      "metric": "greedy_gap",
+      "provenance": "fixture",
+      "tolerance": 1e-09,
+      "value": 0.0
+    },
+    {
+      "baseline": "brute_force_oracle_optimum",
+      "case": "rest_day_and_caps",
+      "category": "exact_oracle",
+      "metric": "greedy_objective",
+      "provenance": "fixture",
+      "tolerance": 1e-09,
+      "value": 0.7804052668170303
+    },
+    {
+      "baseline": "brute_force_oracle_optimum",
+      "case": "rest_day_and_caps",
+      "category": "exact_oracle",
+      "metric": "mixed_gap",
+      "provenance": "fixture",
+      "tolerance": 1e-09,
+      "value": 0.0
+    },
+    {
+      "baseline": "brute_force_oracle_optimum",
+      "case": "rest_day_and_caps",
+      "category": "exact_oracle",
+      "metric": "mixed_objective",
+      "provenance": "fixture",
+      "tolerance": 1e-09,
+      "value": 0.7804052668170303
+    },
+    {
+      "baseline": "brute_force_oracle_optimum",
+      "case": "rest_day_and_caps",
+      "category": "exact_oracle",
+      "metric": "planner_gap",
+      "provenance": "fixture",
+      "tolerance": 1e-09,
+      "value": 0.0
+    },
+    {
+      "baseline": "brute_force_oracle_optimum",
+      "case": "rest_day_and_caps",
+      "category": "exact_oracle",
+      "metric": "planner_objective",
+      "provenance": "fixture",
+      "tolerance": 1e-09,
+      "value": 0.7804052668170303
+    },
+    {
+      "baseline": "brute_force_oracle_optimum",
+      "case": "prior_reviews",
+      "category": "exact_oracle",
+      "metric": "optimum",
+      "provenance": "fixture",
+      "tolerance": 1e-09,
+      "value": 1.5423011338799326
+    },
+    {
+      "baseline": "brute_force_oracle_optimum",
+      "case": "prior_reviews",
+      "category": "exact_oracle",
+      "metric": "exact_gap",
+      "provenance": "fixture",
+      "tolerance": 1e-09,
+      "value": 0.0
+    },
+    {
+      "baseline": "brute_force_oracle_optimum",
+      "case": "prior_reviews",
+      "category": "exact_oracle",
+      "metric": "exact_objective",
+      "provenance": "fixture",
+      "tolerance": 1e-09,
+      "value": 1.5423011338799326
+    },
+    {
+      "baseline": "brute_force_oracle_optimum",
+      "case": "prior_reviews",
+      "category": "exact_oracle",
+      "metric": "greedy_gap",
+      "provenance": "fixture",
+      "tolerance": 1e-09,
+      "value": 0.0
+    },
+    {
+      "baseline": "brute_force_oracle_optimum",
+      "case": "prior_reviews",
+      "category": "exact_oracle",
+      "metric": "greedy_objective",
+      "provenance": "fixture",
+      "tolerance": 1e-09,
+      "value": 1.5423011338799326
+    },
+    {
+      "baseline": "brute_force_oracle_optimum",
+      "case": "prior_reviews",
+      "category": "exact_oracle",
+      "metric": "mixed_gap",
+      "provenance": "fixture",
+      "tolerance": 1e-09,
+      "value": 0.0
+    },
+    {
+      "baseline": "brute_force_oracle_optimum",
+      "case": "prior_reviews",
+      "category": "exact_oracle",
+      "metric": "mixed_objective",
+      "provenance": "fixture",
+      "tolerance": 1e-09,
+      "value": 1.5423011338799326
+    },
+    {
+      "baseline": "brute_force_oracle_optimum",
+      "case": "prior_reviews",
+      "category": "exact_oracle",
+      "metric": "planner_gap",
+      "provenance": "fixture",
+      "tolerance": 1e-09,
+      "value": 0.0
+    },
+    {
+      "baseline": "brute_force_oracle_optimum",
+      "case": "prior_reviews",
+      "category": "exact_oracle",
+      "metric": "planner_objective",
+      "provenance": "fixture",
+      "tolerance": 1e-09,
+      "value": 1.5423011338799326
+    },
+    {
+      "baseline": "must_reject",
+      "case": "invalid_prediction",
+      "category": "adversarial",
+      "metric": "rejected",
+      "provenance": "fixture",
+      "tolerance": 0,
+      "value": 1
+    },
+    {
+      "baseline": "must_refuse",
+      "case": "larger_adversarial_shared_deadlines",
+      "category": "adversarial",
+      "metric": "exact_refused",
+      "provenance": "fixture",
+      "tolerance": 0,
+      "value": 1
+    },
+    {
+      "baseline": "must_refuse",
+      "case": "larger_tight_shared_deadlines",
+      "category": "adversarial",
+      "metric": "exact_refused",
+      "provenance": "fixture",
+      "tolerance": 0,
+      "value": 1
+    },
+    {
+      "baseline": "must_refuse",
+      "case": "larger_long_horizon",
+      "category": "adversarial",
+      "metric": "exact_refused",
+      "provenance": "fixture",
+      "tolerance": 0,
+      "value": 1
+    },
+    {
+      "baseline": "greedy",
+      "case": "larger_adversarial_shared_deadlines",
+      "category": "scalability",
+      "metric": "greedy_objective",
+      "provenance": "fixture",
+      "tolerance": 1e-09,
+      "value": 7.460781356095448
+    },
+    {
+      "baseline": "greedy",
+      "case": "larger_adversarial_shared_deadlines",
+      "category": "scalability",
+      "metric": "planner_objective",
+      "provenance": "fixture",
+      "tolerance": 1e-09,
+      "value": 7.60780072457203
+    },
+    {
+      "baseline": "greedy",
+      "case": "larger_adversarial_shared_deadlines",
+      "category": "scalability",
+      "metric": "planner_delta_greedy",
+      "provenance": "fixture",
+      "tolerance": 1e-09,
+      "value": 0.14701936847658192
+    },
+    {
+      "baseline": "greedy",
+      "case": "larger_adversarial_shared_deadlines",
+      "category": "scalability",
+      "metric": "planner_expansions",
+      "provenance": "fixture",
+      "tolerance": 1e-09,
+      "value": 3798
+    },
+    {
+      "baseline": "greedy",
+      "case": "larger_tight_shared_deadlines",
+      "category": "scalability",
+      "metric": "greedy_objective",
+      "provenance": "fixture",
+      "tolerance": 1e-09,
+      "value": 8.088389044223815
+    },
+    {
+      "baseline": "greedy",
+      "case": "larger_tight_shared_deadlines",
+      "category": "scalability",
+      "metric": "planner_objective",
+      "provenance": "fixture",
+      "tolerance": 1e-09,
+      "value": 8.47820995556075
+    },
+    {
+      "baseline": "greedy",
+      "case": "larger_tight_shared_deadlines",
+      "category": "scalability",
+      "metric": "planner_delta_greedy",
+      "provenance": "fixture",
+      "tolerance": 1e-09,
+      "value": 0.3898209113369351
+    },
+    {
+      "baseline": "greedy",
+      "case": "larger_tight_shared_deadlines",
+      "category": "scalability",
+      "metric": "planner_expansions",
+      "provenance": "fixture",
+      "tolerance": 1e-09,
+      "value": 4594
+    },
+    {
+      "baseline": "greedy",
+      "case": "larger_long_horizon",
+      "category": "scalability",
+      "metric": "greedy_objective",
+      "provenance": "fixture",
+      "tolerance": 1e-09,
+      "value": 9.915740363309649
+    },
+    {
+      "baseline": "greedy",
+      "case": "larger_long_horizon",
+      "category": "scalability",
+      "metric": "planner_objective",
+      "provenance": "fixture",
+      "tolerance": 1e-09,
+      "value": 10.008801310634066
+    },
+    {
+      "baseline": "greedy",
+      "case": "larger_long_horizon",
+      "category": "scalability",
+      "metric": "planner_delta_greedy",
+      "provenance": "fixture",
+      "tolerance": 1e-09,
+      "value": 0.0930609473244175
+    },
+    {
+      "baseline": "greedy",
+      "case": "larger_long_horizon",
+      "category": "scalability",
+      "metric": "planner_expansions",
+      "provenance": "fixture",
+      "tolerance": 1e-09,
+      "value": 19077
+    },
+    {
+      "baseline": "constant/1.0",
+      "case": "constant/1.0",
+      "category": "chronological_predictive",
+      "metric": "brier",
+      "provenance": "offline_simulation",
+      "tolerance": 1e-09,
+      "value": 0.24762088477366254
+    },
+    {
+      "baseline": "constant/1.0",
+      "case": "constant/1.0",
+      "category": "chronological_predictive",
+      "metric": "log_loss",
+      "provenance": "offline_simulation",
+      "tolerance": 1e-09,
+      "value": 2.03343263364201
+    },
+    {
+      "baseline": "constant/1.0",
+      "case": "constant/1.0",
+      "category": "chronological_predictive",
+      "metric": "n_scored",
+      "provenance": "offline_simulation",
+      "tolerance": 1e-09,
+      "value": 72
+    },
+    {
+      "baseline": "constant/1.0",
+      "case": "constant/1.0",
+      "category": "chronological_predictive",
+      "metric": "coverage",
+      "provenance": "offline_simulation",
+      "tolerance": 1e-09,
+      "value": 1.0
+    },
+    {
+      "baseline": "constant/1.0",
+      "case": "exponential-default/1.0",
+      "category": "chronological_predictive",
+      "metric": "brier",
+      "provenance": "offline_simulation",
+      "tolerance": 1e-09,
+      "value": 0.2718525293895859
+    },
+    {
+      "baseline": "constant/1.0",
+      "case": "exponential-default/1.0",
+      "category": "chronological_predictive",
+      "metric": "log_loss",
+      "provenance": "offline_simulation",
+      "tolerance": 1e-09,
+      "value": 3.6392679286465417
+    },
+    {
+      "baseline": "constant/1.0",
+      "case": "exponential-default/1.0",
+      "category": "chronological_predictive",
+      "metric": "n_scored",
+      "provenance": "offline_simulation",
+      "tolerance": 1e-09,
+      "value": 72
+    },
+    {
+      "baseline": "constant/1.0",
+      "case": "exponential-default/1.0",
+      "category": "chronological_predictive",
+      "metric": "coverage",
+      "provenance": "offline_simulation",
+      "tolerance": 1e-09,
+      "value": 1.0
+    },
+    {
+      "baseline": "constant/1.0",
+      "case": "exponential/1.0",
+      "category": "chronological_predictive",
+      "metric": "brier",
+      "provenance": "offline_simulation",
+      "tolerance": 1e-09,
+      "value": 0.27568210391730436
+    },
+    {
+      "baseline": "constant/1.0",
+      "case": "exponential/1.0",
+      "category": "chronological_predictive",
+      "metric": "log_loss",
+      "provenance": "offline_simulation",
+      "tolerance": 1e-09,
+      "value": 4.0568744488189905
+    },
+    {
+      "baseline": "constant/1.0",
+      "case": "exponential/1.0",
+      "category": "chronological_predictive",
+      "metric": "n_scored",
+      "provenance": "offline_simulation",
+      "tolerance": 1e-09,
+      "value": 72
+    },
+    {
+      "baseline": "constant/1.0",
+      "case": "exponential/1.0",
+      "category": "chronological_predictive",
+      "metric": "coverage",
+      "provenance": "offline_simulation",
+      "tolerance": 1e-09,
+      "value": 1.0
+    },
+    {
+      "baseline": "constant/1.0",
+      "case": "consent_cleared_real_observations",
+      "category": "consent_cleared_real",
+      "metric": "brier",
+      "provenance": "not_measured",
+      "tolerance": null,
+      "value": null
+    }
+  ]
+}

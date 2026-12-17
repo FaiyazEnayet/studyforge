@@ -1,0 +1,81 @@
+{
+  "artifacts": [
+    {
+      "bytes": 3856,
+      "path": "docs/evaluations/datasets.json",
+      "sha256": "5767111ed440d582c2a2ff54d466741d99d68f7b8613a11b00ac3f7dd87143b8"
+    },
+    {
+      "bytes": 5424,
+      "path": "docs/evaluations/protocols.md",
+      "sha256": "b52a847d74f2ad9c47e0f5db927c3f7832aef59437f60e18ef6868d26d289f3c"
+    },
+    {
+      "bytes": 27178,
+      "path": "docs/evaluations/reports/published-table.json",
+      "sha256": "6fcc4da25c578ccdaf7367397c6e9be180dc4a03d9a96831d442547ebb31dbbe"
+    },
+    {
+      "bytes": 11735,
+      "path": "docs/evaluations/reports/published-report.md",
+      "sha256": "f4470db8e1f33fe0a97301da51e41d05781568885c96112dfb6abbf20842a233"
+    },
+    {
+      "bytes": 5010,
+      "path": "benchmarks/evidence_pack.py",
+      "sha256": "8513b7ab1f953efb25d10e97f9be0956889646d69022f3703a581ca7e25eca75"
+    },
+    {
+      "bytes": 31305,
+      "path": "src/studyforge/evidence.py",
+      "sha256": "e478311a72b7715fa2b6d538c404a713918d2e1423ec5a678648b54d51a40795"
+    },
+    {
+      "bytes": 645,
+      "path": "pyproject.toml",
+      "sha256": "8c9b6799c501a84658cc5ddcbee60736df40c494af0101350d94acbec22de107"
+    }
+  ],
+  "command": "python benchmarks/evidence_pack.py --check",
+  "comparison_baselines": [
+    "greedy",
+    "planner",
+    "brute_force_oracle_optimum",
+    "constant/1.0",
+    "exponential-default/1.0"
+  ],
+  "dataset_checksum": "c2e693cd8c35a92a516078f571332a7c90922d33fd620325741b511a4c43c07c",
+  "dependency_lock": "absent",
+  "dependency_versions": {
+    "beautifulsoup4": "4.15.0",
+    "numpy": "2.5.5",
+    "pytest": "9.2.0",
+    "pyyaml": "6.0.5"
+  },
+  "evaluation_period": {
+    "chronological_fixture_days": [
+      0,
+      82
+    ],
+    "real_observations": "not_measured"
+  },
+  "generated_from_commit": "eab128d19da9bcb7b85b113a0767a64d0e2f2fb5",
+  "model_versions": [
+    "constant/1.0",
+    "exponential-default/1.0",
+    "exponential/1.0",
+    "fsrs-adapter/1.0",
+    "hlr/1.0"
+  ],
+  "note": "the manifest does not hash itself; every other artifact of the pack is pinned above, so changed data is detected by path",
+  "package_version": "1.2.0",
+  "python_version": "3.12.3",
+  "random_seed_policy": "offline simulations only: the chronological fixture draws binary outcomes with random.Random(15), once, in topic order alpha, beta, gamma; solvers, the oracle and the metrics are deterministic and use no random seed; no seed was selected on results",
+  "release_action": "none",
+  "runtime_environment": {
+    "executable": "python",
+    "platform": "Linux-7.0.0-57-generic-x86_64-with-glibc2.39",
+    "python_implementation": "CPython"
+  },
+  "schema": "studyforge-evidence/1.0"
+}
