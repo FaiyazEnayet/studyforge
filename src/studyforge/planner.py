@@ -2182,7 +2182,8 @@ def build_plan(
     """
     _ = seed
     _validate_schedule_args(topics, horizon, daily_cap, session_min,
-                            rest_days, start_day, as_of=as_of)
+                            rest_days, start_day, as_of=as_of,
+                            caps=caps)
     policy = _coerce_policy(policy)
     _validate_policy_for_topics(policy, topics)
     rest = set(rest_days or ())
@@ -2239,6 +2240,127 @@ def build_plan(
         })
     return plan, objective(topics, plan, as_of=as_of, model=model,
                            policy=policy)
+
+
+def evaluate_plan_under_caps(topics, plan, horizon, daily_cap,
+                             session_min, rest_days, start_day=0,
+                             as_of=None, model=None, caps=None,
+                             policy=None):
+    """Score one plan under per-day caps, or None when infeasible.
+
+    The one evaluator every what-if comparison shares: a plan is
+    feasible when every session names a known topic, lands on or
+    after `start_day` and before both the horizon and that topic's
+    latest exam day, avoids rest days however large their cap, keeps
+    at most `MAX_PER_TOPIC_PER_DAY` sessions of one topic on a day,
+    and keeps each day's minutes within `caps[day]` (or `daily_cap`
+    where no override is given). A feasible plan scores through
+    `objective` itself under the same model and policy, so an
+    incumbent and a candidate are always judged on one scale.
+    """
+    _validate_schedule_args(topics, horizon, daily_cap, session_min,
+                            rest_days, start_day, as_of=as_of,
+                            caps=caps)
+    policy = _coerce_policy(policy)
+    _validate_policy_for_topics(policy, topics)
+    rest = set(rest_days or ())
+    by_name = {tp.name: tp for tp in topics}
+    used: dict[int, int] = {}
+    for name, days in plan.items():
+        tp = by_name.get(name)
+        if tp is None:
+            return None
+        per_day: dict[int, int] = {}
+        for day in days:
+            day = _require_int(day, f"planned day for topic {name!r}")
+            if day < start_day or day >= min(horizon,
+                                             tp.latest_exam_day):
+                return None
+            if day in rest:
+                return None
+            per_day[day] = per_day.get(day, 0) + 1
+            if per_day[day] > MAX_PER_TOPIC_PER_DAY:
+                return None
+            used[day] = used.get(day, 0) + session_min
+    for day, minutes in used.items():
+        cap = caps.get(day, daily_cap) if caps else daily_cap
+        if minutes > cap:
+            return None
+    effective_as_of = start_day if as_of is None else as_of
+    normalized = {tp.name: sorted(plan.get(tp.name, []))
+                  for tp in topics}
+    return objective(topics, normalized, as_of=effective_as_of,
+                     model=model, policy=policy)
+
+
+def select_what_if_plan(topics, incumbent, candidate, horizon,
+                        daily_cap, session_min, rest_days,
+                        start_day=0, as_of=None, model=None,
+                        caps=None, policy=None):
+    """Keep the incumbent unless the candidate strictly improves it.
+
+    Both plans score through `evaluate_plan_under_caps` under the
+    scenario caps. The candidate is accepted only when it is
+    feasible and its model objective beats the feasible incumbent
+    by more than `MIN_GAIN`; ties and near-ties keep the incumbent,
+    deterministically. An incumbent that is infeasible under the
+    scenario caps is never retained, and when neither plan is
+    feasible the comparison is refused by name instead of reporting
+    a score no feasible plan earns. Returns a fresh
+    (plan, objective) pair with every topic present and days sorted.
+    """
+    kw = dict(horizon=horizon, daily_cap=daily_cap,
+              session_min=session_min, rest_days=rest_days,
+              start_day=start_day, as_of=as_of, model=model,
+              caps=caps, policy=policy)
+    incumbent_obj = evaluate_plan_under_caps(topics, incumbent, **kw)
+    candidate_obj = evaluate_plan_under_caps(topics, candidate, **kw)
+    if incumbent_obj is None and candidate_obj is None:
+        raise ValueError(
+            "neither the incumbent nor the candidate plan is feasible "
+            "under the scenario caps; no what-if score can be "
+            "reported for an infeasible plan"
+        )
+    if candidate_obj is not None and (
+            incumbent_obj is None
+            or candidate_obj > incumbent_obj + MIN_GAIN):
+        chosen, chosen_obj = candidate, candidate_obj
+    else:
+        chosen, chosen_obj = incumbent, incumbent_obj
+    plan = {tp.name: sorted(chosen.get(tp.name, [])) for tp in topics}
+    return plan, chosen_obj
+
+
+def build_what_if_plan(topics, horizon, daily_cap, session_min,
+                       rest_days, start_day=0, seed=0, as_of=None,
+                       model=None, caps=None, policy=None,
+                       incumbent=None):
+    """Rebuild under expanded caps with the incumbent guarantee.
+
+    The candidate comes from the same `build_plan` pipeline under
+    the per-day `caps`. The incumbent is the baseline feasible plan:
+    pass the exact plan a caller reports as its baseline, or leave
+    it out and the baseline is built here under the plain daily
+    cap. Expanded capacity keeps that baseline feasible, and
+    `select_what_if_plan` accepts the candidate only when its model
+    objective improves, so a nonnegative capacity change never
+    reports a score below the retained baseline. Identical caps
+    reproduce the baseline exactly, and extra minutes on a rest day
+    change no feasible plan, so the incumbent is retained.
+    """
+    if incumbent is None:
+        incumbent, _ = build_plan(
+            topics, horizon, daily_cap, session_min, rest_days,
+            start_day=start_day, seed=seed, as_of=as_of, model=model,
+            policy=policy)
+    candidate, _ = build_plan(
+        topics, horizon, daily_cap, session_min, rest_days,
+        start_day=start_day, seed=seed, as_of=as_of, model=model,
+        caps=caps, policy=policy)
+    return select_what_if_plan(
+        topics, incumbent, candidate, horizon, daily_cap,
+        session_min, rest_days, start_day=start_day, as_of=as_of,
+        model=model, caps=caps, policy=policy)
 
 
 def compare_policies(topics, horizon, daily_cap, session_min,
