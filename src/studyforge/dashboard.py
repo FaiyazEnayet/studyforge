@@ -248,9 +248,13 @@ def what_if_data(config: dict, today: int, day: int,
                  extra_minutes: int, seed: int = 0, policy=None) -> dict:
     """Baseline plan vs plan with extra minutes on one day.
 
-    Uses the same rebuild path as the CLI. Returns objectives, the
-    objective delta, and the added/displaced session lists.
-    `policy` selects the objective (legacy by default).
+    Uses the same rebuild path as the CLI, with the reported
+    baseline retained as the incumbent under the expanded caps, so
+    the delta never goes below zero for nonnegative extra minutes
+    and the added/displaced lists match the selected plan exactly.
+    Returns objectives, the objective delta, and the
+    added/displaced session lists. `policy` selects the objective
+    (legacy by default).
     """
     policy = _coerce_policy(policy)
     state = _state_from_config(config)
@@ -263,7 +267,8 @@ def what_if_data(config: dict, today: int, day: int,
         policy=policy,
     )
     new_plan, new_obj, _ = _cli._rebuild(
-        state, today, seed, extra={day: extra_minutes}, policy=policy)
+        state, today, seed, extra={day: extra_minutes}, policy=policy,
+        incumbent=base_plan)
     base_sched = to_schedule(base_plan, config["session_minutes"])
     new_sched = to_schedule(new_plan, config["session_minutes"])
     added, removed = _cli._diff_plans(base_sched, new_sched, today)

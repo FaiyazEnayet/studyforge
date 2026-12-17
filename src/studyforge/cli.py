@@ -22,6 +22,7 @@ from .models import DEFAULT_MODEL, get_model, get_model_by_version, list_models
 from .planner import (
     PlanTopic,
     build_plan,
+    build_what_if_plan,
     compare_policies,
     to_schedule,
 )
@@ -479,8 +480,17 @@ def cmd_log(args: argparse.Namespace) -> None:
 
 def _rebuild(state: dict, today: int, seed: int,
              extra: dict[int, int] | None = None,
-             model=None, policy=None):
-    """Rebuild the plan from today. extra maps day -> added minutes of cap."""
+             model=None, policy=None, incumbent=None):
+    """Rebuild the plan from today. extra maps day -> added minutes of cap.
+
+    With extra minutes, the baseline plan is retained as the
+    incumbent under the expanded per-day caps: the rebuilt candidate
+    is reported only when the shared evaluator scores it strictly
+    higher, so extra time never reports a modeled score below the
+    feasible baseline and ties keep the baseline exactly. Callers
+    that already report a baseline pass it as `incumbent`, so the
+    retained plan is the very plan they compare against.
+    """
     cfg = state["config"]
     if model is None:
         model = get_model_by_version(_model_version(state))
@@ -496,17 +506,12 @@ def _rebuild(state: dict, today: int, seed: int,
             model=model, policy=policy,
         )
         return plan, obj, horizon
-    # per-day caps for the what-if run: the same build_plan pipeline
-    # as the standard path, with the per-day caps, so the what-if
-    # comparison stays apples to apples
-    from .planner import objective
-
     caps = {d: cfg["daily_budget_minutes"] + extra.get(d, 0)
             for d in range(today, horizon)}
-    plan, obj = build_plan(
+    plan, obj = build_what_if_plan(
         topics, horizon, cfg["daily_budget_minutes"],
         cfg["session_minutes"], rest, start_day=today, seed=seed,
-        model=model, caps=caps, policy=policy)
+        model=model, caps=caps, policy=policy, incumbent=incumbent)
     return plan, obj, horizon
 
 
@@ -728,9 +733,16 @@ def cmd_what_if(args: argparse.Namespace) -> None:
         cfg["session_minutes"], rest, start_day=today, seed=args.seed,
         model=model, policy=policy,
     )
+    if args.extra_minutes < 0:
+        raise SystemExit(
+            f"--extra-minutes must be 0 or later, got "
+            f"{args.extra_minutes}; extra time adds capacity, it "
+            f"never removes it"
+        )
     extra = {args.day: args.extra_minutes}
     new_plan, new_obj, _ = _rebuild(state, today, args.seed, extra=extra,
-                                    model=model, policy=policy)
+                                    model=model, policy=policy,
+                                    incumbent=base_plan)
     base_sched = to_schedule(base_plan, cfg["session_minutes"])
     new_sched = to_schedule(new_plan, cfg["session_minutes"])
     added, removed = _diff_plans(base_sched, new_sched, today)
