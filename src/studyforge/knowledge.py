@@ -1,25 +1,30 @@
-"""Prerequisite DAG and multi-skill item tagging (A11 part 1).
+"""Prerequisite DAG and multi-skill item tagging (A11).
 
 A topic is atomic, but solving a proof or physics problem can
 require multiple underlying skills, and reviewing one area may not
-establish its prerequisites. This module is the foundation half of
-that structure: an optional declared prerequisite DAG over skills
-plus an item-to-skill incidence map, with validation and gate
-observability.
+establish its prerequisites. This module holds that structure: an
+optional declared prerequisite DAG over skills plus an
+item-to-skill incidence map, with validation, gate observability,
+and the planner gate that consumes it.
 
-The conservative gate defined here is a reporting rule, not a
-benefit model. Practice on an advanced item is gated on a stated
-minimum of prerequisite activity for every prerequisite ancestor
-skill of the item's tagged skills. Activity counts two ways, always
-reported separately: direct logged activity on the topic a
+The conservative gate is the one specified cross-skill rule, and
+it is a timing rule, not a benefit model. Practice on an advanced
+item, or a planned session on a topic bound to an advanced skill,
+is allowed only after a stated minimum of prerequisite activity
+for every prerequisite ancestor skill. Activity counts two ways,
+always reported separately: direct activity on the topic a
 prerequisite skill is bound to, and linked evidence from a logged
-shared item tagged with that skill. No transfer multiplier is
-invented and no cross-skill benefit number is attached to either
-count: ``cross_skill_benefit`` is always None until a specified
-rule, backed by item-level logs, replaces it. Planner gating and
-the ablation against the independent-topic model are part 2; the
-planner and memory model do not read this module, so declaring a
-knowledge block changes no plan by itself.
+shared item tagged with that skill. For planned sessions, only
+history and sessions on strictly earlier days count. A session
+that fails the gate is deferred to the earliest later feasible
+day where the gate holds, with gate-satisfied sessions pulled
+forward into slots the gate would otherwise leave empty, or
+dropped when no feasible day remains; every deferral, pull
+forward, and drop is reported. No transfer multiplier is invented
+and no cross-skill benefit number is attached to either count:
+``cross_skill_benefit`` is always None, and evidence never changes
+a recall, stability, or objective value. Gating is opt-in through
+declaring a knowledge block; without one, planning is unchanged.
 """
 
 from __future__ import annotations
@@ -440,6 +445,217 @@ class KnowledgeGraph:
                 "a shared item; evidence is reported, no benefit "
                 "is modeled"),
         }
+
+    # -- planner gating ------------------------------------------------
+
+    def skills_for_topic(self, topic_id: str) -> tuple:
+        """Skills a session on this topic practices: skills bound
+        to the topic plus every skill tagged on an item bound to
+        the topic, in topological order, each once."""
+        found = {s.id for s in self.skills if s.topic == topic_id}
+        for item in self.items:
+            if item.topic == topic_id:
+                found.update(item.skills)
+        return tuple(s for s in self._order if s in found)
+
+    def required_prerequisites(self, skill_ids) -> tuple:
+        """Prerequisite ancestors of the given skills, excluding
+        the skills themselves, in topological order."""
+        own = set(skill_ids)
+        return tuple(
+            s for s in self._order
+            if s not in own
+            and any(s in self.ancestors_of(tagged)
+                    for tagged in skill_ids))
+
+    def _missing(self, required, entries) -> list:
+        """Required skills below the activity minimum in entries.
+
+        An entry counts once per skill: direct activity on the
+        skill's bound topic, or linked evidence from a logged item
+        tagged with the skill.
+        """
+        missing = []
+        for sid in required:
+            skill = self._skill_by_id[sid]
+            tagged_items = set(self.items_for_skill(sid))
+            total = 0
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    continue
+                if (skill.topic is not None
+                        and entry.get("topic") == skill.topic) or \
+                        entry.get("knowledge_item") in tagged_items:
+                    total += 1
+            if total < self.min_prerequisite_activity:
+                missing.append(sid)
+        return missing
+
+    def topic_gate(self, topic_id: str, history=()) -> dict:
+        """Gate status for one planned session on a topic, given
+        the activity entries that precede it."""
+        skills = self.skills_for_topic(topic_id)
+        required = self.required_prerequisites(skills)
+        missing = self._missing(required, list(history or ()))
+        return {
+            "topic": topic_id,
+            "skills": list(skills),
+            "prerequisites": list(required),
+            "missing": missing,
+            "allowed": not missing,
+            "min_prerequisite_activity":
+                self.min_prerequisite_activity,
+            "cross_skill_benefit": None,
+        }
+
+    def plan_gate_violations(self, plan, history=()) -> list:
+        """Sessions whose gate fails on history plus strictly
+        earlier planned days, in day then topic order."""
+        entries = [h for h in (history or ()) if isinstance(h, dict)]
+        sessions = sorted(
+            (day, topic) for topic, days in plan.items()
+            for day in days)
+        violations = []
+        placed_before = []
+        index = 0
+        for day in sorted({d for d, _ in sessions}):
+            todays = [t for d, t in sessions if d == day]
+            for topic in todays:
+                gate = self.topic_gate(
+                    topic, entries + placed_before)
+                if not gate["allowed"]:
+                    violations.append({
+                        "topic": topic, "day": day,
+                        "missing": gate["missing"]})
+            placed_before.extend(
+                {"topic": t, "knowledge_item": None} for t in todays)
+            index += len(todays)
+        return violations
+
+    def apply_gate_to_plan(self, plan, history=(), *, horizon,
+                           daily_cap, session_min, rest_days=(),
+                           start_day=0, caps=None,
+                           latest_day_by_topic=None):
+        """Repair a plan so every session satisfies the gate.
+
+        Days sweep forward from ``start_day``. A session is placed
+        on its day when the gate holds on history plus sessions
+        placed on strictly earlier days and the day has capacity
+        (per-day cap, rest days closed, at most two sessions of
+        one topic, before the topic's latest exam day). A gated
+        session waits; slots it would leave empty are filled by
+        pulling forward the earliest future sessions whose gate
+        already holds, so prerequisite work moves up instead of
+        the day sitting idle. Sessions still waiting at the
+        horizon are dropped. Every move is reported; the input
+        plan is not mutated and the result is deterministic.
+        """
+        rest = set(rest_days or ())
+        latest = dict(latest_day_by_topic or {})
+        history_entries = [h for h in (history or ())
+                           if isinstance(h, dict)]
+        original = sorted(
+            (day, topic) for topic, days in plan.items()
+            for day in days if day >= start_day)
+        kept_early = {topic: sorted(
+            d for d in days if d < start_day)
+            for topic, days in plan.items()}
+        violations_before = self.plan_gate_violations(
+            plan, history_entries)
+        pending = []          # (original_day, topic) waiting
+        future = list(original)
+        placed = {topic: list(days)
+                  for topic, days in kept_early.items()}
+        for topic in plan:
+            placed.setdefault(topic, [])
+        deferred, pulled, dropped = [], [], []
+        evidence = list(history_entries)
+        evidence.extend(
+            {"topic": topic, "knowledge_item": None}
+            for topic, days in kept_early.items() for _ in days)
+
+        def cap_of(day):
+            if caps is not None and day in caps:
+                return caps[day]
+            return daily_cap
+
+        for day in range(start_day, horizon):
+            todays = [s for s in future if s[0] == day]
+            future = [s for s in future if s[0] != day]
+            candidates = sorted(pending + todays)
+            pending = []
+            placed_today = []
+            if day not in rest:
+                slots = cap_of(day) // session_min
+
+                def try_place(original_day, topic):
+                    if len(placed_today) >= slots:
+                        return False
+                    if placed_today.count(topic) >= 2:
+                        return False
+                    if day >= latest.get(topic, horizon):
+                        return False
+                    if not self.topic_gate(topic, evidence)["allowed"]:
+                        return False
+                    placed_today.append(topic)
+                    placed.setdefault(topic, []).append(day)
+                    if day > original_day:
+                        deferred.append({
+                            "topic": topic, "from_day": original_day,
+                            "to_day": day})
+                    elif day < original_day:
+                        pulled.append({
+                            "topic": topic, "from_day": original_day,
+                            "to_day": day})
+                    return True
+
+                waiting = []
+                for original_day, topic in candidates:
+                    if not try_place(original_day, topic):
+                        waiting.append((original_day, topic))
+                # Fill slots the gate left empty by pulling the
+                # earliest future sessions whose gate holds.
+                if waiting and len(placed_today) < slots:
+                    still_future = []
+                    for original_day, topic in future:
+                        if len(placed_today) < slots and \
+                                try_place(original_day, topic):
+                            continue
+                        still_future.append((original_day, topic))
+                    future = still_future
+                pending = waiting
+            else:
+                pending = candidates
+            evidence.extend(
+                {"topic": t, "knowledge_item": None}
+                for t in placed_today)
+        for original_day, topic in sorted(pending + future):
+            if original_day >= start_day:
+                dropped.append({"topic": topic, "from_day": original_day})
+        result = {topic: sorted(days)
+                  for topic, days in placed.items()}
+        report = {
+            "rule": (
+                "a planned session on a topic bound to a skill is "
+                "allowed only when every prerequisite ancestor "
+                "skill has at least "
+                f"{self.min_prerequisite_activity} activity from "
+                "logged history or sessions on strictly earlier "
+                "days; gated sessions defer, gate-satisfied "
+                "sessions pull forward into empty slots, and "
+                "sessions with no feasible day drop; evidence "
+                "gates timing only and no benefit is modeled"),
+            "min_prerequisite_activity":
+                self.min_prerequisite_activity,
+            "violations_before": len(violations_before),
+            "violations_after": len(self.plan_gate_violations(
+                result, history_entries)),
+            "deferred": deferred,
+            "pulled_forward": pulled,
+            "dropped": dropped,
+            "cross_skill_benefit": None,
+        }
+        return result, report
 
     def observability_report(self, history=()) -> dict:
         """Structure and gate status for every item, counts only."""

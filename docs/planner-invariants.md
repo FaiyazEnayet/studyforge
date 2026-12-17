@@ -428,7 +428,7 @@ effectiveness, the four-way strategy comparison, config loading
 with and without the new blocks, and the CLI comparison leaving
 the state file byte-identical).
 
-## 19. Prerequisite structure and multi-skill items (new in A11 part 1)
+## 19. Prerequisite structure and multi-skill items (new in A11)
 
 An exams file may declare an optional `knowledge` block: skills,
 prerequisite edges between them, and practice items tagged with
@@ -442,20 +442,32 @@ and the item-to-skill incidence map retains every shared binding.
 Topological order is deterministic (lexicographically smallest
 ready skill first) and independent of declaration order.
 
-The conservative gate is a reporting rule: an item's prerequisite
-ancestor skills each need a stated minimum of logged activity,
-counted as direct activity on the skill's bound topic or linked
-evidence from a logged shared item tagged with that skill, always
-reported separately, and practicing the gated item itself never
-counts. Sessions name the item they practiced with
-`log --knowledge-item`, validated against the declared items, and
-the read-only CLI `knowledge` command reports structure and gate
-status without changing the stored plan. No cross-skill benefit
-is modeled (`cross_skill_benefit` is always None) and the planner
-and memory model do not read the block, so declaring it changes
-no plan; planner gating and the independent-topic ablation are
-part 2. A config without the block keeps exactly its previous
-shape.
+The conservative gate is the one specified cross-skill rule, and
+it gates timing only: an item's prerequisite ancestor skills each
+need a stated minimum of activity, counted as direct activity on
+the skill's bound topic or linked evidence from a logged shared
+item tagged with that skill, always reported separately, and
+practicing the gated item itself never counts. Sessions name the
+item they practiced with `log --knowledge-item`, validated
+against the declared items, and the read-only CLI `knowledge`
+command reports structure and gate status without changing the
+stored plan. Declaring the block is the opt-in to planner gating:
+a planned session on a topic bound to a skill is allowed only
+when every prerequisite ancestor skill already has the stated
+minimum activity from logged history or sessions on strictly
+earlier days. Gated sessions defer to the earliest later feasible
+day, gate-satisfied sessions pull forward into slots the gate
+would leave empty, and sessions with no feasible day drop, with
+every move reported in the plan stats. The gate runs through
+`plan`, `replan`, and `what-if`. No cross-skill benefit is modeled
+(`cross_skill_benefit` is always None), evidence never changes a
+recall, stability, or objective value, and the memory model does
+not read the block. A config without the block keeps exactly its
+previous shape and plans exactly as before. The ablation against
+the independent-topic model on held-out items
+(`planner.knowledge_ablation`) is labelled fixture and offline,
+and reports no DAS3H-style baseline without item-level logs and
+sufficient data.
 
 Pinned by: `tests/test_knowledge.py` (cycles rejected and named,
 bad edges and colliding IDs refused, deterministic topological
@@ -467,4 +479,12 @@ no invented benefit, configurable minimum activity, config and
 state round trip with shared topic bindings retained, legacy
 shape without the block, and the CLI report leaving the state
 file byte-identical while `log --knowledge-item` records linked
-evidence and refuses undeclared items).
+evidence and refuses undeclared items) and
+`tests/test_stage3_studyforge_11_part_2.py` (legacy plan unchanged
+without a graph, gated plan satisfying an independent gate oracle
+with caps and exam days kept and the objective recomputed
+exactly, direct and linked history each satisfying the gate,
+unsatisfiable sessions dropped and reported, minimum activity
+enforced, the held-out ablation labelled fixture and offline with
+violations only on the independent-topic side, and CLI `plan`
+gating end to end only when a block is declared).

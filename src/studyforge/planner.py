@@ -2139,6 +2139,27 @@ def _apply_fairness_floor(topics, plan, horizon, daily_cap, session_min,
     }
 
 
+def _apply_knowledge_gate(topics, plan, horizon, daily_cap,
+                          session_min, rest, start_day, caps,
+                          knowledge, knowledge_history, stats):
+    """Gate-repair a built plan, recording the report in stats.
+
+    No knowledge graph means no change at all: the legacy plan and
+    its stats keep exactly their previous shape.
+    """
+    if knowledge is None:
+        return plan
+    gated, report = knowledge.apply_gate_to_plan(
+        plan, knowledge_history, horizon=horizon,
+        daily_cap=daily_cap, session_min=session_min,
+        rest_days=rest, start_day=start_day, caps=caps,
+        latest_day_by_topic={t.name: t.latest_exam_day
+                             for t in topics})
+    if stats is not None:
+        stats["knowledge_gate"] = report
+    return gated
+
+
 def build_plan(
     topics: list[PlanTopic],
     horizon: int,
@@ -2152,6 +2173,8 @@ def build_plan(
     stats: dict | None = None,
     caps: dict[int, int] | None = None,
     policy=None,
+    knowledge=None,
+    knowledge_history=(),
 ) -> tuple[dict[str, list[int]], float]:
     """Greedy allocation followed by local search.
 
@@ -2186,6 +2209,18 @@ def build_plan(
     (their objective scores whole exams), skip the exchange phase,
     and report the floor as met or not without boosting, since
     they already maximize the weakest exam.
+
+    `knowledge`, when given, is a declared prerequisite graph
+    (`studyforge.knowledge.KnowledgeGraph`) and turns on the
+    conservative planner gate: a session on a topic bound to a
+    skill is allowed only when every prerequisite ancestor skill
+    already has the stated minimum activity from
+    `knowledge_history` or sessions on strictly earlier days.
+    Gated sessions defer, gate-satisfied sessions pull forward
+    into slots the gate would leave empty, and sessions with no
+    feasible day drop, all reported under `stats["knowledge_gate"]`.
+    Evidence gates timing only; no cross-skill benefit is modeled.
+    With no knowledge graph the plan is exactly the legacy plan.
     """
     _ = seed
     _validate_schedule_args(topics, horizon, daily_cap, session_min,
@@ -2204,6 +2239,9 @@ def build_plan(
                                   session_min, rest, start_day,
                                   as_of=as_of, model=model, policy=policy,
                                   caps=caps)
+        plan = _apply_knowledge_gate(
+            topics, plan, horizon, daily_cap, session_min, rest,
+            start_day, caps, knowledge, knowledge_history, stats)
         oracle, achieved, gap = oracle_gap(
             topics, plan, horizon, session_min, rest, start_day,
             as_of=as_of, model=model, policy=policy)
@@ -2245,6 +2283,18 @@ def build_plan(
             "floor_rounds": 0,
             "min_readiness": lowest,
         })
+    plan = _apply_knowledge_gate(
+        topics, plan, horizon, daily_cap, session_min, rest,
+        start_day, caps, knowledge, knowledge_history, stats)
+    if knowledge is not None and stats is not None \
+            and "min_readiness" in stats:
+        # Readiness stats describe the plan actually returned.
+        lowest, readable = _floor_status(topics, plan, as_of, model)
+        stats["min_readiness"] = lowest
+        if policy.fairness_floor is not None:
+            stats["floor_met"] = bool(
+                readable
+                and lowest >= policy.fairness_floor - 1e-9)
     return plan, objective(topics, plan, as_of=as_of, model=model,
                            policy=policy)
 
@@ -2341,7 +2391,8 @@ def select_what_if_plan(topics, incumbent, candidate, horizon,
 def build_what_if_plan(topics, horizon, daily_cap, session_min,
                        rest_days, start_day=0, seed=0, as_of=None,
                        model=None, caps=None, policy=None,
-                       incumbent=None):
+                       incumbent=None, knowledge=None,
+                       knowledge_history=()):
     """Rebuild under expanded caps with the incumbent guarantee.
 
     The candidate comes from the same `build_plan` pipeline under
@@ -2359,15 +2410,119 @@ def build_what_if_plan(topics, horizon, daily_cap, session_min,
         incumbent, _ = build_plan(
             topics, horizon, daily_cap, session_min, rest_days,
             start_day=start_day, seed=seed, as_of=as_of, model=model,
-            policy=policy)
+            policy=policy, knowledge=knowledge,
+            knowledge_history=knowledge_history)
     candidate, _ = build_plan(
         topics, horizon, daily_cap, session_min, rest_days,
         start_day=start_day, seed=seed, as_of=as_of, model=model,
-        caps=caps, policy=policy)
+        caps=caps, policy=policy, knowledge=knowledge,
+        knowledge_history=knowledge_history)
     return select_what_if_plan(
         topics, incumbent, candidate, horizon, daily_cap,
         session_min, rest_days, start_day=start_day, as_of=as_of,
         model=model, caps=caps, policy=policy)
+
+
+def knowledge_ablation(topics, horizon, daily_cap, session_min,
+                       rest_days, start_day=0, as_of=None, model=None,
+                       caps=None, policy=None, knowledge=None,
+                       knowledge_history=(), held_out_items=()):
+    """Offline ablation: gated planner vs independent-topic model.
+
+    Both sides plan identical topics under identical caps and
+    history. The independent-topic side is the same planner with
+    no knowledge graph, so topics are scheduled as if unrelated;
+    the gated side applies the conservative prerequisite gate.
+    Held-out items are evaluated only: for each, the first planned
+    session on the item's bound topic (or, unbound, on a topic
+    bound to one of its tagged skills) is checked against the
+    item gate on history plus strictly earlier planned days. The
+    result is labelled fixture/offline, reports each side's
+    objective exactly as measured, and models no cross-skill
+    benefit. A DAS3H-style baseline needs item-level logs and
+    sufficient data; without them none is invented, and the
+    result says so.
+    """
+    if knowledge is None:
+        raise ValueError(
+            "knowledge_ablation needs a declared knowledge graph; "
+            "without one there is no gate to ablate")
+    known_items = {item.id for item in knowledge.items}
+    held_out = list(held_out_items or ())
+    unknown = [i for i in held_out if i not in known_items]
+    if unknown:
+        raise ValueError(
+            f"held-out items {unknown} are not declared in the "
+            "knowledge block; name declared items to hold out")
+    if as_of is None:
+        as_of = start_day
+    history = [h for h in (knowledge_history or ())
+               if isinstance(h, dict)]
+
+    def side(plan, value):
+        held = {}
+        violations = 0
+        for item_id in held_out:
+            item = next(i for i in knowledge.items
+                        if i.id == item_id)
+            bound_topics = {item.topic} if item.topic else {
+                s.topic for s in knowledge.skills
+                if s.id in item.skills and s.topic}
+            days = sorted(
+                d for topic in bound_topics
+                for d in plan.get(topic, []))
+            if not days:
+                held[item_id] = {
+                    "first_session_day": None,
+                    "gate_satisfied": None, "missing": []}
+                continue
+            first = days[0]
+            earlier = history + [
+                {"topic": topic, "knowledge_item": None}
+                for topic, plan_days in plan.items()
+                for d in plan_days if d < first]
+            gate = knowledge.gate(item_id, earlier)
+            if not gate["allowed"]:
+                violations += 1
+            held[item_id] = {
+                "first_session_day": first,
+                "gate_satisfied": gate["allowed"],
+                "missing": gate["missing"]}
+        return {
+            "plan": {t.name: sorted(plan.get(t.name, []))
+                     for t in topics},
+            "objective": value,
+            "sessions": sum(len(v) for v in plan.values()),
+            "gate_violations": len(knowledge.plan_gate_violations(
+                plan, history)),
+            "held_out": held,
+            "held_out_violations": violations,
+        }
+
+    independent_plan, independent_value = build_plan(
+        topics, horizon, daily_cap, session_min, rest_days,
+        start_day=start_day, as_of=as_of, model=model, caps=caps,
+        policy=policy)
+    stats = {}
+    gated_plan, gated_value = build_plan(
+        topics, horizon, daily_cap, session_min, rest_days,
+        start_day=start_day, as_of=as_of, model=model, caps=caps,
+        policy=policy, knowledge=knowledge,
+        knowledge_history=history, stats=stats)
+    return {
+        "label": "fixture_offline",
+        "held_out_items": held_out,
+        "independent_topic": side(independent_plan,
+                                  independent_value),
+        "gated": side(gated_plan, gated_value),
+        "gate_report": stats.get("knowledge_gate"),
+        "cross_skill_benefit": None,
+        "das3h_baseline": None,
+        "das3h_note": (
+            "no DAS3H-style baseline: it needs item-level logs "
+            "and sufficient data, which do not exist here, so "
+            "none is invented"),
+    }
 
 
 def compare_policies(topics, horizon, daily_cap, session_min,
