@@ -164,6 +164,17 @@ def _resolve_topic(state: dict, ref: str) -> str:
     raise SystemExit(f"ambiguous topic {ref!r}: matches {matches}")
 
 
+def _today_or_refuse(state: dict, value) -> int:
+    """Resolve --today, refusing a negative day like log and replan do."""
+    today = value if value is not None else st.day0_today(state)
+    if today < 0:
+        raise SystemExit(
+            f"--today must be 0 or later, got {today}; days count "
+            "forward from day 0"
+        )
+    return today
+
+
 def _date_of(state: dict, day: int) -> str:
     d0 = datetime.strptime(state["day0"], "%Y-%m-%d").date()
     return (d0 + timedelta(days=day)).isoformat()
@@ -730,7 +741,7 @@ def cmd_replan(args: argparse.Namespace) -> None:
 
 def cmd_status(args: argparse.Namespace) -> None:
     state = st.load_state(args.state)
-    today = args.today if args.today is not None else st.day0_today(state)
+    today = _today_or_refuse(state, args.today)
     print(f"Status on day {today} ({_date_of(state, today)}):")
     print(f"Model: {_model_version(state)}")
     print(f"{'Topic':32s} {'Exams':22s} {'S(days)':>7s} "
@@ -772,13 +783,30 @@ def cmd_status(args: argparse.Namespace) -> None:
 
 def cmd_what_if(args: argparse.Namespace) -> None:
     state = st.load_state(args.state)
-    today = args.today if args.today is not None else st.day0_today(state)
+    today = _today_or_refuse(state, args.today)
     cfg = state["config"]
     model = get_model(args.model) if args.model else None
     if model is None:
         model = get_model_by_version(_model_version(state))
     topics = _plan_topics(state, model=model)
     horizon = max(t.latest_exam_day for t in topics)
+    if args.day < 0:
+        raise SystemExit(
+            f"--day must be 0 or later, got {args.day}; days count "
+            "forward from day 0"
+        )
+    if args.day < today:
+        raise SystemExit(
+            f"--day {args.day} is before today (day {today}); extra "
+            "time can only be added to a day that can still hold a "
+            "session"
+        )
+    if args.day > horizon:
+        raise SystemExit(
+            f"--day {args.day} is past the last exam day "
+            f"(day {horizon}); extra time there cannot change any "
+            "exam readiness"
+        )
     rest = set(cfg["rest_days"])
     policy = _policy_from_args(args, state)
     base_plan, base_obj = build_plan(
@@ -817,7 +845,7 @@ def cmd_what_if(args: argparse.Namespace) -> None:
 
 def cmd_explain(args: argparse.Namespace) -> None:
     state = st.load_state(args.state)
-    today = args.today if args.today is not None else st.day0_today(state)
+    today = _today_or_refuse(state, args.today)
     cfg = state["config"]
     model = get_model_by_version(_model_version(state))
     topics = _plan_topics(state, model=model)
@@ -898,7 +926,7 @@ def cmd_explain(args: argparse.Namespace) -> None:
 
 def cmd_compare(args: argparse.Namespace) -> None:
     state = st.load_state(args.state)
-    today = args.today if args.today is not None else st.day0_today(state)
+    today = _today_or_refuse(state, args.today)
     cfg = state["config"]
     model = get_model(args.model) if args.model else None
     if model is None:
