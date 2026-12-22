@@ -69,6 +69,29 @@ def test_shared_topic_single_memory_state_in_readiness():
     assert R["Midterm"]["topics"] == 2 and R["Final"]["topics"] == 2
 
 
+def test_shared_topic_conflicting_difficulty_rejected():
+    # One topic has one memory state, so it has one difficulty. Two
+    # exams declaring different difficulties for it used to keep
+    # whichever exam came first and silently drop the other value,
+    # so reordering the exams changed the plan's starting stability.
+    cfg = _shared_probability_config()
+    cfg["exams"][1]["topics"][0]["difficulty"] = 5
+    with pytest.raises(ValueError, match="conflicting difficulty"):
+        st.new_state(cfg)
+
+
+def test_shared_topic_conflicting_difficulty_names_both_exams():
+    cfg = _shared_probability_config()
+    cfg["exams"][0]["topics"][0]["difficulty"] = 2
+    cfg["exams"][1]["topics"][0]["difficulty"] = 5
+    with pytest.raises(ValueError) as excinfo:
+        st.validate_config(cfg)
+    message = str(excinfo.value)
+    assert "'Probability'" in message
+    assert "difficulty 2 in exam 'Midterm'" in message
+    assert "difficulty 5 in exam 'Final'" in message
+
+
 def test_duplicate_name_within_exam_rejected():
     cfg = {
         "exams": [{"name": "Midterm", "day": 7, "topics": [

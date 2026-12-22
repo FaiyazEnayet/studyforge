@@ -137,9 +137,12 @@ def validate_config(config: dict) -> dict:
 
     Rejects an empty exam set, duplicate exam names, missing or
     negative exam days, exams with no topics, duplicate or colliding
-    topic names, difficulty outside 1 to 5, nonfinite or non-positive
-    weights, and zero or negative session lengths or daily caps. Every
-    rejection names the bad value and what to fix.
+    topic names, difficulty outside 1 to 5, a topic shared by two
+    exams with conflicting difficulties (one topic holds one memory
+    state, so it holds one difficulty; keeping whichever exam came
+    first would silently drop the other declaration), nonfinite or
+    non-positive weights, and zero or negative session lengths or
+    daily caps. Every rejection names the bad value and what to fix.
 
     Each exam may carry a `priority` (default 1.0, finite and greater
     than zero): how much that exam matters once topic weights are
@@ -211,6 +214,10 @@ def validate_config(config: dict) -> dict:
         )
     seen_exams: set[str] = set()
     seen_ids: dict[str, str] = {}
+    # First declared difficulty per topic ID, with its exam, so a
+    # later exam declaring a different difficulty for the same
+    # shared topic is refused instead of silently dropped.
+    seen_difficulties: dict[str, tuple[int, str]] = {}
     norm_exams = []
     for ex in exams:
         if not isinstance(ex, dict):
@@ -285,6 +292,18 @@ def validate_config(config: dict) -> dict:
                     f"must be between 1 and 5, got {diff}; use 1 "
                     "(easy) to 5 (hard)"
                 )
+            prior = seen_difficulties.get(tid)
+            if prior is not None and prior[0] != diff:
+                raise ValueError(
+                    f"topic {tname!r} has conflicting difficulty "
+                    f"declarations: difficulty {prior[0]} in exam "
+                    f"{prior[1]!r} and difficulty {diff} in exam "
+                    f"{name!r}; a shared topic holds one memory "
+                    "state with one difficulty, so make the "
+                    "difficulty the same in both exams, or rename "
+                    "one entry if they are different topics"
+                )
+            seen_difficulties.setdefault(tid, (diff, name))
             w = _as_finite_number(
                 t.get("weight", 1.0),
                 f"weight for topic {tname!r} in exam {name!r}")
