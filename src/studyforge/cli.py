@@ -1177,11 +1177,16 @@ def cmd_calibration(args: argparse.Namespace) -> None:
 
 def cmd_export(args: argparse.Namespace) -> None:
     state = st.load_state(args.state)
-    cfg = state["config"]
-    sched = {
-        int(d): [(s["topic"], s["minutes"]) for s in sessions]
-        for d, sessions in state.get("plan", {}).items()
-    }
+    # The live plan only: sessions still pending or completed, plus
+    # legacy sessions with no status. Dropped sessions a replan kept
+    # as skipped or superseded are history, not the plan being
+    # exported, so they stay out of both formats and the count.
+    sched: dict[int, list[tuple[str, int]]] = {}
+    for d, sessions in state.get("plan", {}).items():
+        live = [(s["topic"], s["minutes"]) for s in sessions
+                if s.get("status", "pending") in ("pending", "completed")]
+        if live:
+            sched.setdefault(int(d), []).extend(live)
     rows = []
     for d in sorted(sched):
         for name, minutes in sched[d]:

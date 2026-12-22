@@ -95,3 +95,38 @@ def test_export_csv_and_md(tmp_path):
         md = f.read()
     assert md.startswith("# Study plan")
     assert "## Day 0" in md
+
+
+def test_export_excludes_dropped_sessions(tmp_path, capsys):
+    # A replan keeps dropped sessions in the stored plan as history:
+    # past ones become skipped, future ones superseded. Exporting the
+    # plan must list only the live sessions (pending, completed, and
+    # legacy sessions with no status), not the dropped ones.
+    sp = str(tmp_path / "state.json")
+    run(["--state", sp, "plan", "--exams", EXAMS])
+    state = st.load_state(sp)
+    topic = sorted(state["topics"])[0]
+    state["plan"] = {
+        "0": [{"topic": topic, "minutes": 25, "status": "pending"}],
+        "1": [{"topic": topic, "minutes": 25, "status": "completed",
+               "actual_minutes": 25}],
+        "2": [{"topic": topic, "minutes": 25, "status": "skipped",
+               "reason": "day-passed"}],
+        "3": [{"topic": topic, "minutes": 25, "status": "superseded",
+               "reason": "replanned"}],
+        "4": [{"topic": topic, "minutes": 25}],
+    }
+    st.save_state(state, sp)
+    csvp = str(tmp_path / "plan.csv")
+    mdp = str(tmp_path / "plan.md")
+    run(["--state", sp, "export", "--format", "csv", "--out", csvp])
+    run(["--state", sp, "export", "--format", "md", "--out", mdp])
+    with open(csvp) as f:
+        rows = list(csv.DictReader(f))
+    assert [int(r["day"]) for r in rows] == [0, 1, 4]
+    with open(mdp) as f:
+        md = f.read()
+    assert "## Day 0" in md
+    assert "## Day 2" not in md
+    assert "## Day 3" not in md
+    assert capsys.readouterr().out.count("Exported 3 sessions") == 2
