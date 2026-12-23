@@ -1318,7 +1318,12 @@ def replay_topic_events(state: dict, tid: str,
     a recall was observed or the topic was already established,
     learn otherwise. Fit intervals are recomputed from event
     order, never read from the stored entry, so backfilling an
-    earlier event corrects every later interval.
+    earlier event corrects every later interval. An interval
+    measures days since the last effective review (an acquisition
+    that established the topic, or a successful retrieval): the
+    events that change nothing (feedback alone, an unknown
+    outcome, a failed retrieval, a reread) never restart that
+    clock, matching the memory state they leave untouched.
 
     Returns the derived (S, last_review, S_source), the fitted
     stability and usable pair count behind it, and a trace with
@@ -1333,7 +1338,10 @@ def replay_topic_events(state: dict, tid: str,
     ts = TopicState(name=t["name"], difficulty=t["difficulty"])
     trace = []
     pairs: list[tuple[int | None, float | None]] = []
-    prev_day: int | None = None
+    # Day of the last effective review: the fit clock. Only an
+    # event that stamps last_review (established or success)
+    # moves it.
+    effective_day: int | None = None
     for h in _replayable_entries(state, tid, as_of):
         kind = h.get("activity")
         if h.get("activity_explicit") is False or kind is None:
@@ -1352,8 +1360,10 @@ def replay_topic_events(state: dict, tid: str,
         except ValueError:
             continue
         result = apply_activity(ts, activity)
-        interval = None if prev_day is None else int(h["day"]) - prev_day
-        prev_day = int(h["day"])
+        interval = (None if effective_day is None
+                    else int(h["day"]) - effective_day)
+        if result.outcome in ("established", "success"):
+            effective_day = int(h["day"])
         pairs.append((interval, h.get("recall")))
         trace.append({
             "event_id": h.get("event_id"),
@@ -1362,6 +1372,7 @@ def replay_topic_events(state: dict, tid: str,
             "outcome": result.outcome,
             "label": result.label,
             "interval": interval,
+            "recall": h.get("recall"),
         })
     S_fit = fit_stability(pairs)
     S_source = "default"

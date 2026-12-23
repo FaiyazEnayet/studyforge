@@ -446,15 +446,21 @@ def cmd_log(args: argparse.Namespace) -> None:
                 "session with the combined minutes."
             )
     # The interval is a property of the event order, not of the
-    # recording order: days since the topic's previous event in
-    # event order. A backfilled event measures from its event-order
+    # recording order: days since the topic's last effective
+    # review in event order (an event that changed nothing, such
+    # as feedback alone or a failed retrieval, never restarts the
+    # clock). A backfilled event measures from its effective
     # predecessor, and replay recomputes every later interval, so
     # the stored value is a record, never the fit's input. With no
-    # prior ID-keyed event, fall back to the stored last review (a
-    # migrated legacy state, whose history names topics by display
-    # name instead of ID).
-    predecessor_days = [int(h["day"]) for h in prior_entries
-                        if int(h["day"]) <= today]
+    # prior effective event, fall back to the stored last review
+    # (a migrated legacy state, whose history names topics by
+    # display name instead of ID).
+    predecessor_days = [
+        record["day"]
+        for record in (st.replay_topic_events(state, tid)["trace"]
+                       if prior_entries else [])
+        if record["outcome"] in ("established", "success")
+        and record["day"] <= today]
     if predecessor_days:
         interval = today - max(predecessor_days)
     elif prev_last is not None and prev_last <= today:
@@ -1105,24 +1111,25 @@ def cmd_calibration(args: argparse.Namespace) -> None:
         domains[tid] = exams[0] if exams else None
     obs_by_topic: dict[str, list] = {tid: [] for tid in state["topics"]}
     events_by_topic: dict[str, list] = {tid: [] for tid in state["topics"]}
-    history = sorted(state.get("history", []),
-                     key=lambda h: (int(h["day"]), str(h.get("topic"))))
-    prev_day: dict[str, int] = {}
-    for h in history:
-        tid = h.get("topic")
-        if tid not in obs_by_topic:
-            continue
-        day = int(h["day"])
-        events_by_topic[tid].append(
-            HistoryEvent(day=day, outcome=h.get("recall")))
-        if tid in prev_day and h.get("recall") is not None:
-            interval = day - prev_day[tid]
-            if interval > 0:
+    # Observations and holdout events come from the replay trace,
+    # so intervals measure days since the last effective review
+    # and events that changed nothing (feedback alone, an unknown
+    # outcome, a reread) neither become observations nor restart
+    # the clock. A failed retrieval stays an observation and a
+    # scored holdout event, measured from the last effective day.
+    for tid in state["topics"]:
+        for record in st.replay_topic_events(state, tid)["trace"]:
+            day = record["day"]
+            recall = record["recall"]
+            if recall is not None and record["interval"]:
                 obs_by_topic[tid].append(RecallObservation(
-                    interval=float(interval),
-                    recall=float(h["recall"]), kind="fractional",
+                    interval=float(record["interval"]),
+                    recall=float(recall), kind="fractional",
                     topic=tid, domain=domains[tid], day=day))
-        prev_day[tid] = day
+            if record["outcome"] in ("established", "success",
+                                     "failure"):
+                events_by_topic[tid].append(
+                    HistoryEvent(day=day, outcome=recall))
     print("Personalization calibration (shrunk estimates, "
           "reported only):")
     reported = 0

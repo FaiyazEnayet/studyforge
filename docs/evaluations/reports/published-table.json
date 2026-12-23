@@ -96,7 +96,7 @@
           "horizon": 14,
           "instance": "larger_adversarial_shared_deadlines",
           "planner_expansions": 3798,
-          "runtime_s": 0.09744272299997192,
+          "runtime_s": 1.5908194809999259,
           "sessions": 24,
           "topics": 10
         },
@@ -105,7 +105,7 @@
           "horizon": 14,
           "instance": "larger_tight_shared_deadlines",
           "planner_expansions": 4594,
-          "runtime_s": 0.1053665000000592,
+          "runtime_s": 2.5060385159999896,
           "sessions": 24,
           "topics": 12
         },
@@ -114,7 +114,7 @@
           "horizon": 21,
           "instance": "larger_long_horizon",
           "planner_expansions": 19077,
-          "runtime_s": 0.4436181469999383,
+          "runtime_s": 4.820538688999932,
           "sessions": 57,
           "topics": 9
         }
@@ -151,12 +151,12 @@
     {
       "case": "exponential-default/1.0",
       "category": "chronological_predictive",
-      "detail": "brier 0.271853 does not beat the constant baseline 0.247621 on this offline fixture; the forward path is judgement on consent-cleared logs, which do not exist here yet"
+      "detail": "brier 0.272738 does not beat the constant baseline 0.247621 on this offline fixture; the forward path is judgement on consent-cleared logs, which do not exist here yet"
     },
     {
       "case": "exponential/1.0",
       "category": "chronological_predictive",
-      "detail": "brier 0.275682 does not beat the constant baseline 0.247621 on this offline fixture; the forward path is judgement on consent-cleared logs, which do not exist here yet"
+      "detail": "brier 0.264788 does not beat the constant baseline 0.247621 on this offline fixture; the forward path is judgement on consent-cleared logs, which do not exist here yet"
     },
     {
       "case": "fsrs-adapter/1.0",
@@ -166,7 +166,7 @@
   ],
   "metadata": {
     "command": "python benchmarks/evidence_pack.py --check",
-    "commit_hash": "eab128d19da9bcb7b85b113a0767a64d0e2f2fb5",
+    "commit_hash": "e5e1368452a98f05c92528dffa00babe0d20b6dd",
     "comparison_baselines": [
       "greedy",
       "planner",
@@ -180,7 +180,7 @@
       "beautifulsoup4": "4.15.0",
       "numpy": "2.5.5",
       "pytest": "9.2.0",
-      "pyyaml": "6.0.5"
+      "pyyaml": "6.0.4"
     },
     "evaluation_period": {
       "chronological_fixture_days": [
@@ -202,7 +202,7 @@
     "release_action": "none",
     "runtime_environment": {
       "executable": "python",
-      "platform": "Linux-7.0.0-57-generic-x86_64-with-glibc2.39",
+      "platform": "Linux-7.0.0-58-generic-x86_64-with-glibc2.39",
       "python_implementation": "CPython"
     },
     "smoke_command": "python benchmarks/evidence_pack.py --quick"
@@ -837,7 +837,7 @@
       "metric": "brier",
       "provenance": "offline_simulation",
       "tolerance": 1e-09,
-      "value": 0.2718525293895859
+      "value": 0.2727377859432137
     },
     {
       "baseline": "constant/1.0",
@@ -846,7 +846,7 @@
       "metric": "log_loss",
       "provenance": "offline_simulation",
       "tolerance": 1e-09,
-      "value": 3.6392679286465417
+      "value": 4.458589199593192
     },
     {
       "baseline": "constant/1.0",
@@ -873,7 +873,7 @@
       "metric": "brier",
       "provenance": "offline_simulation",
       "tolerance": 1e-09,
-      "value": 0.27568210391730436
+      "value": 0.26478818966077394
     },
     {
       "baseline": "constant/1.0",
@@ -882,7 +882,7 @@
       "metric": "log_loss",
       "provenance": "offline_simulation",
       "tolerance": 1e-09,
-      "value": 4.0568744488189905
+      "value": 3.029204219443468
     },
     {
       "baseline": "constant/1.0",

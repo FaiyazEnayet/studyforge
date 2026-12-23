@@ -11,14 +11,14 @@
       "sha256": "b52a847d74f2ad9c47e0f5db927c3f7832aef59437f60e18ef6868d26d289f3c"
     },
     {
-      "bytes": 27178,
+      "bytes": 27174,
       "path": "docs/evaluations/reports/published-table.json",
-      "sha256": "6fcc4da25c578ccdaf7367397c6e9be180dc4a03d9a96831d442547ebb31dbbe"
+      "sha256": "8a1fdbf815532d5a3eee182796328a4e5bb625362aeb7e4c410757be7252dd80"
     },
     {
       "bytes": 11735,
       "path": "docs/evaluations/reports/published-report.md",
-      "sha256": "f4470db8e1f33fe0a97301da51e41d05781568885c96112dfb6abbf20842a233"
+      "sha256": "09f9f2d7eb07ddaccde6da7500685da04ca00ff9c1ba109f5377c6c3e5f879b4"
     },
     {
       "bytes": 5010,
@@ -50,7 +50,7 @@
     "beautifulsoup4": "4.15.0",
     "numpy": "2.5.5",
     "pytest": "9.2.0",
-    "pyyaml": "6.0.5"
+    "pyyaml": "6.0.4"
   },
   "evaluation_period": {
     "chronological_fixture_days": [
@@ -59,7 +59,7 @@
     ],
     "real_observations": "not_measured"
   },
-  "generated_from_commit": "eab128d19da9bcb7b85b113a0767a64d0e2f2fb5",
+  "generated_from_commit": "e5e1368452a98f05c92528dffa00babe0d20b6dd",
   "model_versions": [
     "constant/1.0",
     "exponential-default/1.0",
@@ -74,7 +74,7 @@
   "release_action": "none",
   "runtime_environment": {
     "executable": "python",
-    "platform": "Linux-7.0.0-57-generic-x86_64-with-glibc2.39",
+    "platform": "Linux-7.0.0-58-generic-x86_64-with-glibc2.39",
     "python_implementation": "CPython"
   },
   "schema": "studyforge-evidence/1.0"

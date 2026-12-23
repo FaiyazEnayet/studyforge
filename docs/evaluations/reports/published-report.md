@@ -4,14 +4,14 @@ Six categories, kept separate. Fixture and offline simulation numbers measure th
 
 ## How this was produced
 
-- Commit: `eab128d19da9bcb7b85b113a0767a64d0e2f2fb5`
+- Commit: `e5e1368452a98f05c92528dffa00babe0d20b6dd`
 - Package version: 1.2.0 (release action: none)
-- Python: 3.12.3 on Linux-7.0.0-57-generic-x86_64-with-glibc2.39
+- Python: 3.12.3 on Linux-7.0.0-58-generic-x86_64-with-glibc2.39
 - Reproduce: `python benchmarks/evidence_pack.py --check`
 - Smoke: `python benchmarks/evidence_pack.py --quick`
 - Dataset checksum: `c2e693cd8c35a92a516078f571332a7c90922d33fd620325741b511a4c43c07c`
 - Dependency lock: absent
-- Dependency versions: beautifulsoup4 4.15.0, numpy 2.5.5, pytest 9.2.0, pyyaml 6.0.5
+- Dependency versions: beautifulsoup4 4.15.0, numpy 2.5.5, pytest 9.2.0, pyyaml 6.0.4
 - Model versions: constant/1.0, exponential-default/1.0, exponential/1.0, fsrs-adapter/1.0, hlr/1.0
 - Evaluation period: chronological fixture days [0, 82]; real observations not_measured
 - Random-seed policy: offline simulations only: the chronological fixture draws binary outcomes with random.Random(15), once, in topic order alpha, beta, gamma; solvers, the oracle and the metrics are deterministic and use no random seed; no seed was selected on results
@@ -90,12 +90,12 @@ Six categories, kept separate. Fixture and offline simulation numbers measure th
 | chronological_predictive | constant/1.0 | log_loss | 2.033433 | constant/1.0 | offline_simulation |
 | chronological_predictive | constant/1.0 | n_scored | 72 | constant/1.0 | offline_simulation |
 | chronological_predictive | constant/1.0 | coverage | 1.000000 | constant/1.0 | offline_simulation |
-| chronological_predictive | exponential-default/1.0 | brier | 0.271853 | constant/1.0 | offline_simulation |
-| chronological_predictive | exponential-default/1.0 | log_loss | 3.639268 | constant/1.0 | offline_simulation |
+| chronological_predictive | exponential-default/1.0 | brier | 0.272738 | constant/1.0 | offline_simulation |
+| chronological_predictive | exponential-default/1.0 | log_loss | 4.458589 | constant/1.0 | offline_simulation |
 | chronological_predictive | exponential-default/1.0 | n_scored | 72 | constant/1.0 | offline_simulation |
 | chronological_predictive | exponential-default/1.0 | coverage | 1.000000 | constant/1.0 | offline_simulation |
-| chronological_predictive | exponential/1.0 | brier | 0.275682 | constant/1.0 | offline_simulation |
-| chronological_predictive | exponential/1.0 | log_loss | 4.056874 | constant/1.0 | offline_simulation |
+| chronological_predictive | exponential/1.0 | brier | 0.264788 | constant/1.0 | offline_simulation |
+| chronological_predictive | exponential/1.0 | log_loss | 3.029204 | constant/1.0 | offline_simulation |
 | chronological_predictive | exponential/1.0 | n_scored | 72 | constant/1.0 | offline_simulation |
 | chronological_predictive | exponential/1.0 | coverage | 1.000000 | constant/1.0 | offline_simulation |
 | consent_cleared_real | consent_cleared_real_observations | brier | not_measured | constant/1.0 | not_measured |
@@ -109,8 +109,8 @@ Runtime on scalability profiles is recorded in the pack with its environment and
 - adversarial / larger_adversarial_shared_deadlines: exact adapter refusal shown: exact adapter domain too large for 'larger_adversarial_shared_deadlines': 114 candidate slots exceeds the bound of 40; the exact bound applies only to small enumerated domains, so use a competing solver at a fixed expansion budget for larger instances
 - adversarial / larger_tight_shared_deadlines: exact adapter refusal shown: exact adapter domain too large for 'larger_tight_shared_deadlines': 126 candidate slots exceeds the bound of 40; the exact bound applies only to small enumerated domains, so use a competing solver at a fixed expansion budget for larger instances
 - adversarial / larger_long_horizon: exact adapter refusal shown: exact adapter domain too large for 'larger_long_horizon': 161 candidate slots exceeds the bound of 40; the exact bound applies only to small enumerated domains, so use a competing solver at a fixed expansion budget for larger instances
-- chronological_predictive / exponential-default/1.0: brier 0.271853 does not beat the constant baseline 0.247621 on this offline fixture; the forward path is judgement on consent-cleared logs, which do not exist here yet
-- chronological_predictive / exponential/1.0: brier 0.275682 does not beat the constant baseline 0.247621 on this offline fixture; the forward path is judgement on consent-cleared logs, which do not exist here yet
+- chronological_predictive / exponential-default/1.0: brier 0.272738 does not beat the constant baseline 0.247621 on this offline fixture; the forward path is judgement on consent-cleared logs, which do not exist here yet
+- chronological_predictive / exponential/1.0: brier 0.264788 does not beat the constant baseline 0.247621 on this offline fixture; the forward path is judgement on consent-cleared logs, which do not exist here yet
 - chronological_predictive / fsrs-adapter/1.0: model excluded, shown not hidden: FSRS fits item-level binary outcomes only: event on day 0 has no item id or is not marked binary; use the exponential or HLR model for topic-level fractional recall
 
 ## Consent-cleared real observations

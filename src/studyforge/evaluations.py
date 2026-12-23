@@ -60,6 +60,8 @@ from .memory import MIN_FIT_SAMPLES, fit_stability, initial_stability
 from .models.base import (
     HistoryEvent,
     ModelProtocol,
+    _is_effective,
+    _last_effective_day,
     _usable_pairs,
     normalize_outcome,
 )
@@ -502,6 +504,7 @@ def _score_topic_folds(
             "fold": fold_idx,
             "boundary_day": boundary_day,
             "max_train_day": train[-1].day if train else None,
+            "max_effective_train_day": _last_effective_day(train),
             "min_test_day": test[0].day,
             "n_train_events": len(train),
             "n_train_pairs": len(_usable_pairs(train)),
@@ -686,7 +689,7 @@ def walk_forward(
             by_topic[tid] = entry
         summary["by_topic"] = by_topic
         checks: list[dict] = []
-        for name, passed, detail in _leakage_checks(fits, folds):
+        for name, passed, detail in _leakage_checks(fits, folds, model.version):
             checks.append({"check": name, "passed": passed,
                            "detail": detail})
         summary["leakage_checks"] = checks
@@ -700,7 +703,7 @@ def walk_forward(
 
 
 def _leakage_checks(
-    fits: list[dict], folds: list[dict]
+    fits: list[dict], folds: list[dict], model_version: str = ""
 ) -> list[tuple[str, bool, str]]:
     """Data-level leakage checks over every scored fold.
 
@@ -729,8 +732,15 @@ def _leakage_checks(
         if fold["min_test_day"] != fold["boundary_day"]:
             test_from = False
         # The fitted state's last review is the train window's last
-        # day, or None for an empty train window.
-        if fit["last_review"] != fold["max_train_day"]:
+        # effective review day (a trailing failed retrieval stamps
+        # nothing), or None when no effective review landed. The
+        # constant baseline stamps every event, so its expectation
+        # is the train window's last day.
+        expected = (fold["max_train_day"]
+                    if model_version == "constant/1.0"
+                    else fold.get("max_effective_train_day",
+                                  fold["max_train_day"]))
+        if fit["last_review"] != expected:
             fit_matches = False
     return [
         ("train_before_fold", train_before,
@@ -750,18 +760,24 @@ def _leakage_checks(
 # ----------------------------------------------------------------------
 
 def _observations_for(topic: str, domain, events) -> list:
-    """Usable (interval, recall) observations for one topic, day order."""
+    """Usable (interval, recall) observations for one topic, day order.
+
+    Intervals measure days since the last effective review: a
+    failed retrieval is an observation measured from that day and
+    never restarts the clock for the next one.
+    """
     out = []
-    prev_day = None
+    effective_day = None
     for ev in sorted(events, key=lambda e: e.day):
-        if prev_day is not None and ev.outcome is not None:
-            interval = ev.day - prev_day
+        if effective_day is not None and ev.outcome is not None:
+            interval = ev.day - effective_day
             if interval > 0:
                 out.append(RecallObservation(
                     interval=float(interval), recall=float(ev.outcome),
                     kind="binary" if ev.binary else "fractional",
                     topic=topic, domain=domain, day=ev.day))
-        prev_day = ev.day
+        if _is_effective(ev):
+            effective_day = ev.day
     return out
 
 

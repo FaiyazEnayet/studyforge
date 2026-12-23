@@ -36,6 +36,7 @@ from .base import (
     _check_day,
     _check_elapsed,
     _check_probability,
+    _last_effective_day,
     _usable_pairs,
     normalize_outcome,
 )
@@ -143,7 +144,7 @@ class FSRSAdapter(ModelProtocol):
             from ..memory import initial_stability
 
             S_fit = initial_stability(difficulty)
-        last = events[-1].day if events else None
+        last = _last_effective_day(events)
         return ModelState(S=from_studyforge_stability(S_fit),
                           last_review=last, difficulty=difficulty)
 

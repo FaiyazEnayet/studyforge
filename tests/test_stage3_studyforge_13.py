@@ -173,7 +173,7 @@ def test_stage3_studyforge_13_backfill_fit_intervals_recomputed(tmp_path):
     log(sp, "Algebra", 9, recall=round(math.exp(-4 / 2.0), 4))
     log(sp, "Algebra", 5, recall=round(math.exp(-3 / 2.0), 4))
     log(sp, "Algebra", 2, recall=round(math.exp(-2 / 2.0), 4))
-    log(sp, "Algebra", 0, recall=0)
+    log(sp, "Algebra", 0)
     topic = st.load_state(sp)["topics"]["algebra"]
     assert topic["S"] == pytest.approx(2.0, rel=1e-3)
     assert topic["S_source"] == "fitted"
