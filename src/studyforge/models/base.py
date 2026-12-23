@@ -171,22 +171,46 @@ def _check_probability(p: float, label: str = "prediction") -> float:
     return p
 
 
+def _is_effective(ev: HistoryEvent) -> bool:
+    """True when an event stamps the last review day.
+
+    A review with no recorded outcome happened and stamps; a
+    successful retrieval stamps; a failed retrieval (observed
+    zero) is not learning and stamps nothing, matching every
+    model's transition rule.
+    """
+    return ev.outcome is None or float(ev.outcome) > 0.0
+
+
+def _last_effective_day(events: list[HistoryEvent]) -> int | None:
+    """Day of the last effective review, or None when none landed."""
+    last = None
+    for ev in events:
+        if _is_effective(ev):
+            last = ev.day
+    return last
+
+
 def _usable_pairs(events: list[HistoryEvent]) -> list[tuple[float, float]]:
     """(interval, recall) pairs a fit can consume, in day order.
 
-    The interval of an event is the days since the previous event;
-    the first event has no interval. Only events with a recorded
-    outcome and a positive interval count. Missing outcomes stay
-    unknown: they advance last_review but never become a pair.
+    The interval of an event is the days since the last effective
+    review; an event before any effective review has no interval.
+    Only events with a recorded outcome and a positive interval
+    count. Missing outcomes stay unknown: they advance
+    last_review but never become a pair. A failed retrieval
+    becomes a pair measured from the last effective review, and
+    never restarts the clock for the next event.
     """
     pairs: list[tuple[float, float]] = []
-    prev_day: int | None = None
+    effective_day: int | None = None
     for ev in events:
-        if prev_day is not None and ev.outcome is not None:
-            interval = ev.day - prev_day
+        if effective_day is not None and ev.outcome is not None:
+            interval = ev.day - effective_day
             if interval > 0:
                 pairs.append((float(interval), float(ev.outcome)))
-        prev_day = ev.day
+        if _is_effective(ev):
+            effective_day = ev.day
     return pairs
 
 
@@ -227,7 +251,8 @@ class ModelProtocol(ABC):
 
         Only events strictly before ``as_of`` are used when ``as_of``
         is given. With too few usable pairs the default stability
-        stands. ``last_review`` is the latest used event's day.
+        stands. ``last_review`` is the latest effective review's
+        day: a trailing failed retrieval stamps nothing.
         """
 
     # -- stability-unit boundary ----------------------------------------

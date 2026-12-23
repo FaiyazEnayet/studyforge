@@ -80,7 +80,7 @@ def test_log_with_recall_fits_personal_stability(tmp_path, capsys):
     run(["--state", sp, "plan", "--exams", EXAMS])
     # Four reviews; the last three give (interval, recall) pairs for S=2.0.
     run(["--state", sp, "log", "--topic", "Rotation", "--minutes", "25",
-         "--day", "0", "--recall", "0.0"])
+         "--day", "0"])
     for day, prev in [(2, 0), (5, 2), (9, 5)]:
         r = math.exp(-(day - prev) / S_TRUE)
         run(["--state", sp, "log", "--topic", "Rotation", "--minutes", "25",
@@ -131,7 +131,7 @@ def test_too_few_recall_points_falls_back(tmp_path):
     sp = str(tmp_path / "state.json")
     run(["--state", sp, "plan", "--exams", EXAMS])
     run(["--state", sp, "log", "--topic", "Rotation", "--minutes", "25",
-         "--day", "0", "--recall", "0.0"])
+         "--day", "0"])
     run(["--state", sp, "log", "--topic", "Rotation", "--minutes", "25",
          "--day", "2", "--recall", "0.37"])
     topics = st.load_state(sp)["topics"]
@@ -142,7 +142,7 @@ def test_status_marks_fitted_topics(tmp_path, capsys):
     sp = str(tmp_path / "state.json")
     run(["--state", sp, "plan", "--exams", EXAMS])
     run(["--state", sp, "log", "--topic", "Rotation", "--minutes", "25",
-         "--day", "0", "--recall", "0.0"])
+         "--day", "0"])
     for day, prev in [(2, 0), (5, 2), (9, 5)]:
         r = math.exp(-(day - prev) / S_TRUE)
         run(["--state", sp, "log", "--topic", "Rotation", "--minutes", "25",
@@ -162,7 +162,7 @@ def test_planner_uses_fitted_stability(tmp_path):
     before = {t.name: t.S for t in cli._plan_topics(state)}
     assert before["rotation"] == pytest.approx(initial_stability(4))
     run(["--state", sp, "log", "--topic", "Rotation", "--minutes", "25",
-         "--day", "0", "--recall", "0.0"])
+         "--day", "0"])
     for day, prev in [(2, 0), (5, 2), (9, 5)]:
         r = math.exp(-(day - prev) / S_TRUE)
         run(["--state", sp, "log", "--topic", "Rotation", "--minutes", "25",

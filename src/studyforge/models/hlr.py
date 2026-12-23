@@ -29,7 +29,12 @@ from __future__ import annotations
 import math
 
 from ..memory import MIN_FIT_SAMPLES, S_MAX, S_MIN, initial_stability
-from .base import HistoryEvent, ModelState, _usable_pairs
+from .base import (
+    HistoryEvent,
+    ModelState,
+    _last_effective_day,
+    _usable_pairs,
+)
 from .exponential import ExponentialModel, _fit_events
 
 # Pseudo-observations of pooled strength in the shrinkage average.
@@ -97,7 +102,7 @@ class HierarchicalHalfLifeModel(ExponentialModel):
     ) -> ModelState:
         events = _fit_events(history, as_of)
         pairs = _usable_pairs(events)
-        last = events[-1].day if events else None
+        last = _last_effective_day(events)
         pooled_S = self.pooled_stability
         if len(pairs) < MIN_FIT_SAMPLES:
             # Too sparse for a per-topic estimate: pooled wins, else

@@ -22,6 +22,7 @@ from .base import (
     _check_day,
     _check_elapsed,
     _check_probability,
+    _last_effective_day,
     _usable_pairs,
     normalize_outcome,
 )
@@ -83,7 +84,7 @@ class ExponentialModel(ModelProtocol):
         pairs = _usable_pairs(events)
         S_fit = fit_stability(pairs)
         S = initial_stability(difficulty) if S_fit is None else S_fit
-        last = events[-1].day if events else None
+        last = _last_effective_day(events)
         return ModelState(S=S, last_review=last, difficulty=difficulty)
 
 
@@ -123,7 +124,7 @@ class DefaultExponentialModel(ExponentialModel):
         difficulty: int = 3,
     ) -> ModelState:
         events = _fit_events(history, as_of)
-        last = events[-1].day if events else None
+        last = _last_effective_day(events)
         return ModelState(
             S=initial_stability(difficulty), last_review=last,
             difficulty=difficulty,

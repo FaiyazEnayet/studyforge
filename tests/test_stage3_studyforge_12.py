@@ -275,7 +275,7 @@ def test_stage3_studyforge_12_cli_calibration_is_read_only(tmp_path,
     sp = str(tmp_path / "state.json")
     cli.main(["--state", sp, "plan", "--exams", EXAMS])
     cli.main(["--state", sp, "log", "--topic", "Rotation",
-              "--minutes", "25", "--day", "0", "--recall", "0.0"])
+              "--minutes", "25", "--day", "0"])
     cli.main(["--state", sp, "log", "--topic", "Rotation",
               "--minutes", "25", "--day", "2", "--recall", "0.37"])
     before = open(sp, "rb").read()

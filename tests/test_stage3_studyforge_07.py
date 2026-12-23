@@ -318,10 +318,12 @@ def test_stage3_studyforge_07_log_failed_retrieval_end_to_end(
     assert "Failed retrieval" in capsys.readouterr().out
 
 
-def test_stage3_studyforge_07_failed_first_log_keeps_fit_intervals(tmp_path):
-    # A failed first retrieval does not stamp last_review, but the
-    # interval of the next log is still measured from it: the pair
-    # stays usable for fitting, so the known S=2.0 decay is recovered.
+def test_stage3_studyforge_07_failed_first_log_starts_no_fit_clock(
+        tmp_path):
+    # A failed first retrieval does not stamp last_review and does
+    # not start the fit clock either: nothing was learned yet, so
+    # the next log has no interval to measure decay from. Only the
+    # two later pairs are usable, below the three-pair fit bar.
     import math as _math
 
     sp = str(tmp_path / "state.json")
@@ -334,10 +336,10 @@ def test_stage3_studyforge_07_failed_first_log_keeps_fit_intervals(tmp_path):
                   "--minutes", "25", "--day", str(day),
                   "--recall", f"{r:.4f}"])
     history = st.load_state(sp)["history"]
-    assert [h["interval"] for h in history] == [None, 2, 3, 4]
+    assert [h["interval"] for h in history] == [None, None, 3, 4]
     topics = st.load_state(sp)["topics"]
-    assert topics["rotation"]["S"] == pytest.approx(2.0, rel=1e-3)
-    assert topics["rotation"]["S_source"] == "fitted"
+    assert topics["rotation"]["S_source"] == "default"
+    assert topics["rotation"]["last_review"] == 9
 
 
 def test_stage3_studyforge_07_log_records_typed_activity(tmp_path):
