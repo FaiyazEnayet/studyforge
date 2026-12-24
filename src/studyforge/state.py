@@ -1130,12 +1130,17 @@ def load_state(path: str = DEFAULT_STATE) -> dict:
 def _asof_topic_state(state: dict, tid: str, day: int):
     """One topic's memory state as of `day`, or None if unavailable.
 
-    Mirrors the planner's as-of rule: only reviews strictly before
+    Mirrors the planner's as-of rule: only events strictly before
     `day` may inform the estimate. If every logged review precedes
     `day`, the stored state already is the as-of state. Otherwise the
     state is rebuilt by replaying the topic's ID-keyed history entries
-    before `day` through the memory model's update rule, using the
-    observed recall where one was logged.
+    before `day` in canonical event order under the same rules `log`
+    applied at the time: an acquisition establishes, a successful
+    retrieval grows stability, and feedback alone, a reread, an
+    unknown outcome, and a failed retrieval change nothing. An entry
+    with no recorded activity at all predates activity kinds and
+    replays as the plain review it was. The stability refit over the
+    pre-day intervals applies as it did to the stored state then.
 
     Returns None when the recorded history does not cover the stored
     state: a migrated legacy state, whose history entries name topics
@@ -1144,7 +1149,8 @@ def _asof_topic_state(state: dict, tid: str, day: int):
     caller must mark the estimate unavailable rather than evaluating
     it from today's state.
     """
-    from .memory import TopicState
+    from .activities import Activity, apply_activity
+    from .memory import TopicState, fit_stability
 
     t = state["topics"][tid]
     lr = t["last_review"]
@@ -1155,18 +1161,47 @@ def _asof_topic_state(state: dict, tid: str, day: int):
             S=t["S"],
             last_review=lr,
         )
-    events = [
-        (int(h["day"]), h.get("recall"))
-        for h in state.get("history", [])
-        if h.get("topic") == tid
+    event_days = [
+        int(h["day"]) for h in state.get("history", [])
+        if isinstance(h, dict) and h.get("topic") == tid
+        and isinstance(h.get("day"), int)
+        and not isinstance(h.get("day"), bool)
     ]
-    if not events or max(d for d, _ in events) < lr:
+    if not event_days or max(event_days) < lr:
         return None
     ts = TopicState(name=t["name"], difficulty=t["difficulty"])
-    for d, r in sorted(events):
-        if d >= day:
-            break
-        ts.review(d, R=r)
+    pairs: list[tuple[int | None, float | None]] = []
+    effective_day: int | None = None
+    entries = (_replayable_entries(state, tid, as_of=day - 1)
+               if day > 0 else [])
+    for h in entries:
+        d = int(h["day"])
+        interval = (None if effective_day is None
+                    else d - effective_day)
+        pairs.append((interval, h.get("recall")))
+        if "activity" not in h and "activity_explicit" not in h:
+            ts.review(d, R=h.get("recall"))
+            if h.get("recall") is None or h.get("recall") > 0:
+                effective_day = d
+            continue
+        kind = h.get("activity")
+        if h.get("activity_explicit") is False or kind is None:
+            kind = ("retrieval" if h.get("recall") is not None
+                    or ts.last_review is not None else "learn")
+        try:
+            activity = Activity(
+                kind=kind, day=d, minutes=int(h["minutes"]),
+                correctness=h.get("recall"), item=h.get("item"),
+                assistance=bool(h.get("assistance", False)),
+                feedback=bool(h.get("feedback", False)))
+            result = apply_activity(ts, activity)
+        except ValueError:
+            continue
+        if result.outcome in ("established", "success"):
+            effective_day = d
+    S_fit = fit_stability(pairs)
+    if S_fit is not None:
+        ts.S = S_fit
     return ts
 
 
@@ -1369,6 +1404,9 @@ def replay_topic_events(state: dict, tid: str,
             "event_id": h.get("event_id"),
             "day": int(h["day"]),
             "activity": kind,
+            "activity_recorded": (
+                "activity" in h or "activity_explicit" in h),
+            "minutes": int(h["minutes"]),
             "outcome": result.outcome,
             "label": result.label,
             "interval": interval,
@@ -1419,3 +1457,24 @@ def replay_history(state: dict,
             "S_source": replayed["S_source"],
         }
     return out
+
+
+def plan_history(state: dict, tid: str,
+                 as_of: int | None = None) -> list[tuple]:
+    """One topic's history in the planner's entry form.
+
+    Each entry is (day, recall, kind, minutes) in canonical event
+    order, with the effective activity kind the replay derived, so
+    the planner's as-of reconstruction credits each event exactly as
+    `log` did. An entry with no recorded activity at all predates
+    activity kinds: its kind is None and it replays as the plain
+    review it was. With `as_of` given, only events dated on or
+    before that day are included.
+    """
+    trace = replay_topic_events(state, tid, as_of=as_of)["trace"]
+    return [
+        (record["day"], record["recall"],
+         record["activity"] if record["activity_recorded"] else None,
+         record["minutes"])
+        for record in trace
+    ]

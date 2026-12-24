@@ -199,15 +199,14 @@ def _topics_for(state: dict, memory: dict[str, dict],
                 weights: dict[str, dict[str, float]], model,
                 as_of: int, event_ids=None) -> list[PlanTopic]:
     """PlanTopics carrying replayed memory and the given weights."""
-    history: dict[str, list[tuple[int, float | None]]] = {}
-    for h in state.get("history", []):
-        day = h.get("day") if isinstance(h, dict) else None
-        if isinstance(day, int) and not isinstance(day, bool) \
-                and 0 <= day <= as_of \
-                and (event_ids is None
-                     or _event_identity(h) in event_ids):
-            history.setdefault(h.get("topic"), []).append(
-                (day, h.get("recall")))
+    if event_ids is None:
+        scoped = state
+    else:
+        scoped = dict(state)
+        scoped["history"] = [
+            h for h in state.get("history", [])
+            if isinstance(h, dict) and _event_identity(h) in event_ids
+        ]
     topics = []
     for tid in sorted(state["topics"]):
         topic = state["topics"][tid]
@@ -223,7 +222,8 @@ def _topics_for(state: dict, memory: dict[str, dict],
         topics.append(PlanTopic(
             tid, bindings, derived["S"], derived["last_review"],
             difficulty=topic["difficulty"],
-            history=history.get(tid, []), model=model))
+            history=st.plan_history(scoped, tid, as_of=as_of),
+            model=model))
     return topics
 
 
