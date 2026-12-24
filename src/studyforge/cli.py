@@ -43,9 +43,10 @@ def _plan_topics(state: dict, model=None) -> list[PlanTopic]:
 
     A topic shared by two exams keeps one memory state but contributes
     to the objective at each bound exam's deadline. Each PlanTopic
-    also carries the topic's logged review history (ID-keyed entries
-    from the state history) and difficulty, so the planner can rebuild
-    the memory state as of an earlier exam day by event replay.
+    also carries the topic's logged history with each event's
+    effective activity kind (see state.plan_history) and difficulty,
+    so the planner can rebuild the memory state as of an earlier exam
+    day by replaying each event under the rules it was logged with.
     History entries that name a topic by display name (migrated
     legacy states) do not match any topic ID: those topics get an
     empty recorded history, and an as-of estimate that would need
@@ -57,10 +58,6 @@ def _plan_topics(state: dict, model=None) -> list[PlanTopic]:
     if isinstance(model, str):
         model = get_model(model)
     by_id = {ex["name"]: ex for ex in state["config"]["exams"]}
-    history: dict[str, list[tuple[int, float | None]]] = {}
-    for h in state.get("history", []):
-        history.setdefault(h.get("topic"), []).append(
-            (int(h["day"]), h.get("recall")))
     pts = []
     for tid, t in state["topics"].items():
         bindings = []
@@ -71,7 +68,7 @@ def _plan_topics(state: dict, model=None) -> list[PlanTopic]:
         S = t["S"] if t["S"] is not None else initial_stability(t["difficulty"])
         pts.append(PlanTopic(tid, bindings, S, t["last_review"],
                              difficulty=t["difficulty"],
-                             history=history.get(tid, []),
+                             history=st.plan_history(state, tid),
                              model=model))
     return pts
 
@@ -1121,7 +1118,8 @@ def cmd_calibration(args: argparse.Namespace) -> None:
         for record in st.replay_topic_events(state, tid)["trace"]:
             day = record["day"]
             recall = record["recall"]
-            if recall is not None and record["interval"]:
+            if recall is not None and record["interval"] \
+                    and record["outcome"] in ("success", "failure"):
                 obs_by_topic[tid].append(RecallObservation(
                     interval=float(record["interval"]),
                     recall=float(recall), kind="fractional",

@@ -556,12 +556,19 @@ class PlanTopic:
     deadline to the objective. `bindings` is a list of
     (exam_name, weight, exam_day) tuples.
 
-    `history` optionally carries the topic's logged review events as
-    (day, observed_recall_or_None) pairs, and `difficulty` its 1-5
-    rating. Together they let simulate rebuild the memory state as of
-    an earlier exam day by event replay when the current state already
-    includes reviews logged after that exam (see _asof_base). Topics
-    built without them simply mark such an estimate unavailable.
+    `history` optionally carries the topic's logged events as
+    (day, observed_recall_or_None) pairs, optionally extended with
+    the activity kind and the session minutes:
+    (day, recall, kind, minutes). A kinded entry replays under the
+    activity rules (acquisition establishes, a successful retrieval
+    grows stability, feedback, a reread, an unknown outcome, and a
+    failed retrieval change nothing); a kindless entry is a plain
+    review from before activity kinds were recorded and replays as
+    one. `difficulty` is the 1-5 rating. Together they let simulate
+    rebuild the memory state as of an earlier exam day by event
+    replay when the current state already includes reviews logged
+    after that exam (see _asof_base). Topics built without them
+    simply mark such an estimate unavailable.
     """
 
     def __init__(
@@ -627,8 +634,22 @@ class PlanTopic:
                     f"difficulty for topic {name!r} must be between 1 "
                     f"and 5, got {diff}"
                 )
+        normalized_history = None
         if history is not None:
-            for d, r in history:
+            from .activities import ACTIVITY_KINDS
+
+            normalized_history = []
+            for entry in history:
+                if not isinstance(entry, (tuple, list)) \
+                        or not 2 <= len(entry) <= 4:
+                    raise ValueError(
+                        f"history entries for topic {name!r} are "
+                        "(day, recall) pairs, optionally with the "
+                        f"activity kind and minutes, got {entry!r}"
+                    )
+                d, r = entry[0], entry[1]
+                kind = entry[2] if len(entry) > 2 else None
+                minutes = entry[3] if len(entry) > 3 else 0
                 dv = _require_int(d, f"review day for topic {name!r}")
                 if dv < 0:
                     raise ValueError(
@@ -643,15 +664,42 @@ class PlanTopic:
                             f"and 1, got {rv}; log the fraction actually "
                             "remembered"
                         )
+                if kind is not None and kind not in ACTIVITY_KINDS:
+                    raise ValueError(
+                        f"activity kind for topic {name!r} must be one "
+                        f"of {list(ACTIVITY_KINDS)}, got {kind!r}"
+                    )
+                mv = _require_int(
+                    minutes, f"session minutes for topic {name!r}")
+                if mv < 0:
+                    raise ValueError(
+                        f"session minutes for topic {name!r} must be 0 "
+                        f"or later, got {mv}"
+                    )
+                normalized_history.append(
+                    (dv, None if r is None else float(r), kind, mv))
+            # Canonical event order, matching the ledger replay: day,
+            # then acquisition before the retrieval family and
+            # feedback last, then kind, minutes, and recall. A
+            # kindless entry ranks by its outcome, as a derived kind
+            # would. The key never compares a recall against None, so
+            # a same-day learn and retrieval sort instead of crashing.
+            rank = {"learn": 0, "worked-example": 0, "retrieval": 1,
+                    "explain": 1, "practice-problem": 1, "feedback": 2}
+            normalized_history.sort(key=lambda e: (
+                e[0],
+                rank[e[2]] if e[2] is not None
+                else (1 if e[1] is not None else 0),
+                e[2] or "",
+                e[3],
+                (0, e[1]) if e[1] is not None else (1, 0.0),
+            ))
         self.name = name
         self.bindings = [(str(e), float(w), int(d)) for e, w, d in bindings]
         self.S = float(S)
         self.last_review = last_review
         self.difficulty = difficulty
-        self.history = (
-            None if history is None
-            else sorted((int(d), r) for d, r in history)
-        )
+        self.history = normalized_history
         # The memory model this topic is evaluated with. None means
         # the default exponential model, so existing callers change
         # nothing by leaving it out.
@@ -667,13 +715,22 @@ def _asof_base(
 ) -> tuple[float, int | None] | None:
     """Memory state (S, last_review) as of `exam_day`, or None.
 
-    Only logged reviews strictly before the exam day may inform an
+    Only logged events strictly before the exam day may inform an
     estimate for that day. If every logged review precedes the exam,
     the topic's current state already is the as-of state. Otherwise
-    the state is rebuilt by replaying the topic's recorded review
-    history from its initial stability through the model, applying
-    the observed recall where one was logged. The returned stability
-    is in StudyForge units whatever model ran the replay.
+    the state is rebuilt by replaying the topic's recorded history
+    from its initial stability, crediting each event only with what
+    it can support: an acquisition that establishes the topic stamps
+    the day at the initial stability, a successful retrieval grows
+    stability through the model, and feedback alone, a reread, an
+    unknown outcome, a failed retrieval, and a same-day repeat
+    change nothing. A kindless entry is a plain review from before
+    activity kinds were recorded and transitions as one. The
+    stability refit over the pre-exam intervals, measured from the
+    last effective review, then applies exactly as it did to the
+    stored state at the time, so the as-of state is the state the
+    topic actually carried into the exam. The returned stability is
+    in StudyForge units whatever model ran the replay.
 
     Returns None when the recorded history does not cover the current
     state (no history was supplied, or its latest event predates
@@ -688,17 +745,44 @@ def _asof_base(
         return topic.S, lr
     if topic.history is None or topic.difficulty is None:
         return None
-    if not topic.history or max(d for d, _ in topic.history) < lr:
+    if not topic.history or max(d for d, *_ in topic.history) < lr:
         return None
-    from .memory import initial_stability
+    from dataclasses import replace
+
+    from .memory import fit_stability, initial_stability
 
     state = model.from_stability(
         initial_stability(topic.difficulty), None, topic.difficulty)
-    for d, r in topic.history:
+    pairs: list[tuple[int | None, float | None]] = []
+    effective_day: int | None = None
+    for d, r, kind, _minutes in topic.history:
         if d >= exam_day:
             break
+        interval = None if effective_day is None else d - effective_day
+        pairs.append((interval, r))
+        if kind is None:
+            # A plain review: the model transition, with a failed
+            # retrieval (observed zero) stamping nothing.
+            state = model.transition(state, d, outcome=r)
+            if r is None or r > 0.0:
+                effective_day = d
+            continue
+        if state.last_review is not None and d == state.last_review:
+            continue  # a same-day repeat proves nothing new
+        if kind in ("learn", "worked-example"):
+            if state.last_review is None:
+                state = replace(state, last_review=d)
+                effective_day = d
+            continue
+        if kind == "feedback" or r is None or r == 0.0:
+            continue
         state = model.transition(state, d, outcome=r)
-    return model.to_stability(state), state.last_review
+        effective_day = d
+    S = model.to_stability(state)
+    S_fit = fit_stability(pairs)
+    if S_fit is not None:
+        S = S_fit
+    return S, state.last_review
 
 
 def _replay(model, base_state, days, upto=None):
