@@ -1,3 +1,4 @@
+import ast
 import csv
 import json
 import os
@@ -130,3 +131,24 @@ def test_export_excludes_dropped_sessions(tmp_path, capsys):
     assert "## Day 2" not in md
     assert "## Day 3" not in md
     assert capsys.readouterr().out.count("Exported 3 sessions") == 2
+
+
+def test_cli_parses_with_python_310_and_prints_shared_exams(capsys):
+    cli_path = os.path.join(
+        os.path.dirname(__file__), "..", "src", "studyforge", "cli.py"
+    )
+    with open(cli_path, encoding="utf-8") as f:
+        ast.parse(f.read(), filename=cli_path, feature_version=(3, 10))
+    state = {
+        "day0": "2026-12-28",
+        "config": {
+            "exams": [
+                {"name": "Physics I", "topics": [{"id": "rotation"}]},
+                {"name": "Mechanics", "topics": [{"id": "rotation"}]},
+            ],
+        },
+        "topics": {"rotation": {"name": "Rotation"}},
+    }
+    cli._print_schedule(state, {0: [("rotation", 25)]}, 1, set())
+    out = capsys.readouterr().out
+    assert "  Physics I,Mechanics / rotation: 25 min" in out

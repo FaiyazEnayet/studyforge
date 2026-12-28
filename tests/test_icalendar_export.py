@@ -167,3 +167,23 @@ def test_cli_csv_cells_cannot_become_formulas(tmp_path):
     with open(out) as f:
         rows = list(csv.DictReader(f))
     assert rows[0]["exam"].startswith("'=")
+
+
+def test_uids_distinguish_commas_and_delimiters_in_identity():
+    sessions = [
+        CalendarSession(0, "Rotation", 25, ("A,B",)),
+        CalendarSession(0, "Rotation", 25, ("A", "B")),
+        CalendarSession(0, "Rotation", 25, ("A, B",)),
+        CalendarSession(0, "Rotation", 25, ("A", " B")),
+        CalendarSession(0, "A\x1fB", 25, ("C",)),
+        CalendarSession(0, "A", 25, ("B\x1fC",)),
+    ]
+    first = build_icalendar(sessions, date(2026, 12, 28), dtstamp=STAMP)
+    second = build_icalendar(sessions, date(2026, 12, 28), dtstamp=STAMP)
+    assert first == second
+    uids = [
+        line for line in unfold(first).split("\r\n")
+        if line.startswith("UID:")
+    ]
+    assert len(uids) == len(sessions)
+    assert len(set(uids)) == len(sessions)
