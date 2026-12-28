@@ -276,7 +276,8 @@ def _print_schedule(state: dict, sched: dict[int, list[tuple[str, int]]],
         else:
             print(f"Day {d} ({_date_of(state, d)}):")
             for name, minutes in sessions:
-                print(f"  {",".join(_exams_of(state, name))} / {name}: {minutes} min")
+                exams = ",".join(_exams_of(state, name))
+                print(f"  {exams} / {name}: {minutes} min")
 
 
 def _knowledge_graph(state: dict):
@@ -840,11 +841,13 @@ def cmd_what_if(args: argparse.Namespace) -> None:
     if added:
         print("Sessions added by the extra time:")
         for d, name, minutes in added:
-            print(f"  Day {d}: {",".join(_exams_of(state, name))} / {name}: {minutes} min")
+            exams = ",".join(_exams_of(state, name))
+            print(f"  Day {d}: {exams} / {name}: {minutes} min")
     if removed:
         print("Sessions displaced:")
         for d, name, minutes in removed:
-            print(f"  Day {d}: {",".join(_exams_of(state, name))} / {name}: {minutes} min")
+            exams = ",".join(_exams_of(state, name))
+            print(f"  Day {d}: {exams} / {name}: {minutes} min")
     if not added and not removed:
         print("No change: the extra time buys nothing at the margin.")
 

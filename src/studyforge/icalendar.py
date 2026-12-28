@@ -20,6 +20,7 @@ calendar import updates events instead of duplicating them.
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
@@ -114,10 +115,18 @@ def fold_line(line: str) -> list[str]:
 
 
 def _uid(session: CalendarSession, when: date, occurrence: int) -> str:
-    identity = "\x1f".join([
-        when.isoformat(), str(session.day), session.topic,
-        ",".join(session.exams), str(session.minutes),
-        str(occurrence)])
+    identity = json.dumps(
+        [
+            when.isoformat(),
+            session.day,
+            session.topic,
+            list(session.exams),
+            session.minutes,
+            occurrence,
+        ],
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
     digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()
     return f"{digest[:32]}@studyforge"
 
