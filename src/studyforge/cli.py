@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import argparse
 import csv
+import io
 import os
 import sys
+import tempfile
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -17,6 +19,7 @@ from .activities import (
     apply_activity,
 )
 from .explain import explain_plan, explanation_to_json
+from .icalendar import CalendarSession, build_icalendar
 from .knowledge import KnowledgeGraph
 from .memory import TopicState, initial_stability
 from .models import DEFAULT_MODEL, get_model, get_model_by_version, list_models
@@ -1180,12 +1183,56 @@ def cmd_calibration(args: argparse.Namespace) -> None:
           "the stored state is unchanged.")
 
 
+def _csv_cell(value):
+    """A CSV cell a spreadsheet cannot read as a formula.
+
+    Topic and exam names are user text. A cell starting with =, +,
+    -, @, a tab, or a carriage return is evaluated as a formula by
+    common spreadsheet programs, so such a cell is prefixed with an
+    apostrophe, which spreadsheets display as plain text.
+    """
+    if isinstance(value, str) and value[:1] in ("=", "+", "-", "@",
+                                                 "\t", "\r"):
+        return "'" + value
+    return value
+
+
+def _write_export(path: str, text: str) -> None:
+    """Write an export atomically, preserving any previous file."""
+    directory = os.path.dirname(os.path.abspath(path))
+    fd, tmp = tempfile.mkstemp(dir=directory, prefix=".export-")
+    try:
+        try:
+            mode = os.stat(path).st_mode & 0o777
+        except OSError:
+            mode = 0o644
+        os.chmod(tmp, mode)
+        with os.fdopen(fd, "w", newline="", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
 def cmd_export(args: argparse.Namespace) -> None:
+    if os.path.abspath(args.out) == os.path.abspath(args.state):
+        raise SystemExit(
+            "export --out must not be the state file; choose a "
+            "different output path so the plan state is preserved")
+    if args.format != "ics" and (args.start_time is not None
+                                  or args.break_minutes is not None):
+        raise SystemExit(
+            "--start-time and --break-minutes apply to --format ics "
+            "only")
     state = st.load_state(args.state)
     # The live plan only: sessions still pending or completed, plus
     # legacy sessions with no status. Dropped sessions a replan kept
     # as skipped or superseded are history, not the plan being
-    # exported, so they stay out of both formats and the count.
+    # exported, so they stay out of every format and the count.
     sched: dict[int, list[tuple[str, int]]] = {}
     for d, sessions in state.get("plan", {}).items():
         live = [(s["topic"], s["minutes"]) for s in sessions
@@ -1203,19 +1250,43 @@ def cmd_export(args: argparse.Namespace) -> None:
                 "minutes": minutes,
             })
     if args.format == "csv":
-        with open(args.out, "w", newline="") as f:
-            w = csv.DictWriter(f, fieldnames=["day", "date", "exam", "topic", "minutes"])
-            w.writeheader()
-            w.writerows(rows)
+        buffer = io.StringIO(newline="")
+        w = csv.DictWriter(
+            buffer, fieldnames=["day", "date", "exam", "topic",
+                                "minutes"])
+        w.writeheader()
+        w.writerows({k: _csv_cell(v) for k, v in row.items()}
+                    for row in rows)
+        text = buffer.getvalue()
+    elif args.format == "ics":
+        day0 = datetime.strptime(state["day0"], "%Y-%m-%d").date()
+        sessions = []
+        for d in sorted(sched):
+            for name, minutes in sched[d]:
+                topic = state.get("topics", {}).get(name, {})
+                sessions.append(CalendarSession(
+                    day=d,
+                    topic=topic.get("name") or name,
+                    minutes=minutes,
+                    exams=tuple(_exams_of(state, name))))
+        try:
+            text = build_icalendar(
+                sessions, day0,
+                start_time=args.start_time or "09:00",
+                break_minutes=(5 if args.break_minutes is None
+                               else args.break_minutes))
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from None
     else:
-        with open(args.out, "w") as f:
-            f.write("# Study plan\n\n")
-            for d in sorted(sched):
-                f.write(f"## Day {d} ({_date_of(state, d)})\n\n")
-                for name, minutes in sched[d]:
-                    exams = ",".join(_exams_of(state, name))
-                    f.write(f"- {exams} / {name}: {minutes} min\n")
-                f.write("\n")
+        parts = ["# Study plan\n\n"]
+        for d in sorted(sched):
+            parts.append(f"## Day {d} ({_date_of(state, d)})\n\n")
+            for name, minutes in sched[d]:
+                exams = ",".join(_exams_of(state, name))
+                parts.append(f"- {exams} / {name}: {minutes} min\n")
+            parts.append("\n")
+        text = "".join(parts)
+    _write_export(args.out, text)
     print(f"Exported {len(rows)} sessions to {args.out}")
 
 
@@ -1377,9 +1448,19 @@ def build_parser() -> argparse.ArgumentParser:
              "holdout verdict, without changing stored state")
     pcal.set_defaults(func=cmd_calibration)
 
-    pe = sub.add_parser("export", help="export the plan to CSV or Markdown")
-    pe.add_argument("--format", choices=["csv", "md"], required=True)
+    pe = sub.add_parser(
+        "export",
+        help="export the plan to CSV, Markdown, or an iCalendar "
+             "(.ics) file for a calendar app")
+    pe.add_argument("--format", choices=["csv", "md", "ics"],
+                    required=True)
     pe.add_argument("--out", required=True)
+    pe.add_argument("--start-time", default=None, metavar="HH:MM",
+                    help="ics only: time of day each day's session "
+                         "block starts, 24-hour (default: 09:00)")
+    pe.add_argument("--break-minutes", type=int, default=None,
+                    help="ics only: break between sessions on one "
+                         "day (default: 5)")
     pe.set_defaults(func=cmd_export)
 
     return p
