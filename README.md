@@ -56,8 +56,11 @@ python -m pip install -e ".[dashboard,dev]"
 python -m pip install -r portfolio_ui/requirements.txt
 python -m pytest tests -q
 python -m studyforge plan --exams exams.yaml
+python -m studyforge export --format ics --out study-plan.ics --start-time 09:00
 python tools/make_dashboard.py
 ```
+
+The iCalendar export writes the live sessions as a standard `.ics` file for Google Calendar, Apple Calendar, Outlook, or Thunderbird. Each day's sessions start at `--start-time` and run back to back with `--break-minutes` between them (5 by default). Times are floating local times, since the plan carries a date and a time of day rather than a timezone. Event identifiers are deterministic, so re-exporting an unchanged plan updates the same calendar events instead of duplicating them. CSV and Markdown export remain available with `--format csv` and `--format md`.
 
 ## Technical design
 
@@ -83,7 +86,7 @@ The example calendar is a real engine output for its supplied weights and constr
 
 ## Code and data
 
-`memory.py` defines forgetting and review updates. `planner.py` handles allocation. `state.py` manages exam configuration and history. `activities.py` defines the typed learning activities and the ablation that compares the activity-aware update against the old update on held-out logged outcomes. `tools/make_dashboard.py` presents actual planner output.
+`memory.py` defines forgetting and review updates. `planner.py` handles allocation. `state.py` manages exam configuration and history. `icalendar.py` renders the live plan as an RFC 5545 calendar file. `activities.py` defines the typed learning activities and the ablation that compares the activity-aware update against the old update on held-out logged outcomes. `tools/make_dashboard.py` presents actual planner output.
 
 Dashboard topic data uses one entry per normalized topic ID, with `exam_days` listing every binding deadline and `exam_day` as the latest binding deadline. The fitting demo chart uses illustrative example points, not logged reviews, and its data carries that provenance.
 
