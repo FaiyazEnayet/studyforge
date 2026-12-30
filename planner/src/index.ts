@@ -177,3 +177,21 @@ export * from "./i18n/catalog.js";
 export * from "./diagnostics_pro/anomalies.js";
 
 export * from "./reports/executive.js";
+
+export * from "./curriculum/degree_audit.js";
+export * from "./curriculum/syllabus.js";
+export * from "./curriculum/bloom.js";
+
+export * from "./scheduling_adv/rcpsp.js";
+export * from "./scheduling_adv/mpc.js";
+export * from "./scheduling_adv/campus.js";
+
+export * from "./telemetry/tracing.js";
+
+export * from "./security/access.js";
+
+export * from "./notebooks/notes.js";
+
+export * from "./simulation/queue.js";
+
+export * from "./visualization/charts.js";
