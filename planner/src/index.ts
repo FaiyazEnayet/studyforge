@@ -112,3 +112,24 @@ export * from "./query/parser.js";
 export * from "./query/evaluator.js";
 
 export * from "./analytics/habits.js";
+
+export * from "./calendar/timezone.js";
+export * from "./calendar/recurrence.js";
+export * from "./calendar/conflicts.js";
+
+export * from "./bkt/model.js";
+export * from "./bkt/fit.js";
+export * from "./bkt/propagate.js";
+
+export * from "./widgets/themes.js";
+export * from "./widgets/heatmap.js";
+export * from "./widgets/radar.js";
+export * from "./widgets/dashboard.js";
+
+export * from "./templates/types.js";
+export * from "./templates/catalog.js";
+export * from "./templates/builder.js";
+
+export * from "./collab/offline_queue.js";
+export * from "./collab/group_planner.js";
+export * from "./collab/ws_adapter.js";
