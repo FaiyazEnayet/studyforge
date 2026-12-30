@@ -330,3 +330,29 @@ export * from "./audio_notes/transcript.js";
 export * from "./whiteboard/scene_graph.js";
 export * from "./whiteboard/layout_and_svg.js";
 export * from "./whiteboard/commands.js";
+
+export * from "./chemistry_physics/stoichiometry.js";
+export * from "./chemistry_physics/thermodynamics.js";
+export * from "./chemistry_physics/kinematics_circuits.js";
+
+export * from "./finance_student/loans.js";
+export * from "./finance_student/budget_ledger.js";
+
+export * from "./research_methods/power_design.js";
+export * from "./research_methods/survey_prisma.js";
+
+export * from "./database_edu/relational_algebra.js";
+export * from "./database_edu/sql_subset.js";
+export * from "./database_edu/normalization.js";
+export * from "./database_edu/bplus_tree.js";
+
+export * from "./algorithms_viz/sorting_traces.js";
+export * from "./algorithms_viz/graph_dp_traces.js";
+export * from "./algorithms_viz/avl_tree.js";
+
+export * from "./automata/fa_core.js";
+export * from "./automata/regex_thompson.js";
+export * from "./automata/cfg_cyk.js";
+
+export * from "./music_theory/pitch_scales.js";
+export * from "./music_theory/rhythm_quiz.js";
