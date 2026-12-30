@@ -393,3 +393,11 @@ export * from "./control_edu/control_systems.js";
 export * from "./numerical_methods/ode_quad.js";
 
 export * from "./discrete_math/combinatorics_nt.js";
+
+export * from "./quantum_edu/statevector.js";
+export * from "./robotics_edu/kinematics_slam.js";
+export * from "./info_theory/entropy_coding.js";
+export * from "./finance_quant/derivatives_portfolio.js";
+export * from "./nlp_edu/token_lm.js";
+export * from "./probability_stochastic/markov_queues.js";
+export * from "./geometry_comp/computational_geom.js";
