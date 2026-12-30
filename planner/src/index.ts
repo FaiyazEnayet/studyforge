@@ -506,3 +506,19 @@ export * from "./prob_ml_edu/bandits_edu.js";
 export * from "./visualization_adv/graph_layouts.js";
 export * from "./visualization_adv/hierarchy_charts.js";
 export * from "./visualization_adv/timeline_export.js";
+export * as lqrRiccati from "./robotics_control_edu/lqr_riccati.js";
+export * as ekfSlam from "./robotics_control_edu/ekf_slam.js";
+export * as trajectoryOpt from "./robotics_control_edu/trajectory_opt.js";
+
+export * from "./security_protocols_edu/oauth_jwt.js";
+export * from "./security_protocols_edu/cert_chain.js";
+export * from "./security_protocols_edu/diff_privacy.js";
+export * from "./security_protocols_edu/totp_hotp.js";
+
+export * from "./simulation_science_edu/nbody_verlet.js";
+export * from "./simulation_science_edu/pde_fd.js";
+export * from "./simulation_science_edu/epidemic_rd.js";
+
+export * from "./compiler_analysis_edu/points_to.js";
+export * from "./compiler_analysis_edu/dataflow.js";
+export * from "./compiler_analysis_edu/loop_opt.js";
