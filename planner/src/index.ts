@@ -92,3 +92,23 @@ export * from "./ui/demo_views.js";
 export * from "./cli/args.js";
 export * from "./cli/format.js";
 export * from "./cli/commands.js";
+
+export * from "./graph/types.js";
+export * from "./graph/topology.js";
+export * from "./graph/critical_path.js";
+export * from "./graph/readiness.js";
+export * from "./graph/paths.js";
+
+export * from "./sim/monte_carlo.js";
+export * from "./sim/burnout.js";
+export * from "./sim/ab_compare.js";
+
+export * from "./sync/vector_clock.js";
+export * from "./sync/crdt.js";
+export * from "./sync/merge.js";
+
+export * from "./query/lexer.js";
+export * from "./query/parser.js";
+export * from "./query/evaluator.js";
+
+export * from "./analytics/habits.js";
