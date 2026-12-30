@@ -267,3 +267,38 @@ export * from "./stats_adv/nonparametric.js";
 export * from "./stats_adv/chi_squared.js";
 export * from "./stats_adv/multiple_testing.js";
 export * from "./stats_adv/resampling.js";
+
+export * from "./coding_practice/catalog.js";
+export * from "./coding_practice/complexity.js";
+export * from "./coding_practice/review_planner.js";
+export * from "./coding_practice/test_runner.js";
+export * from "./coding_practice/hints.js";
+
+export * from "./reading_tracker/pacing.js";
+export * from "./reading_tracker/citations.js";
+export * from "./reading_tracker/annotations.js";
+export * from "./reading_tracker/backlog.js";
+
+export * from "./language_learning/morphology.js";
+export * from "./language_learning/cefr.js";
+export * from "./language_learning/shadowing.js";
+export * from "./language_learning/phrase_cloze.js";
+
+export * from "./lab_research/protocol.js";
+export * from "./lab_research/hyperparams.js";
+export * from "./lab_research/manifest.js";
+export * from "./lab_research/notebook_log.js";
+
+export * from "./budget_resources/materials.js";
+export * from "./budget_resources/library_loans.js";
+export * from "./budget_resources/roi.js";
+
+export * from "./wellness_focus/chronotype.js";
+export * from "./wellness_focus/reminders.js";
+export * from "./wellness_focus/caffeine.js";
+export * from "./wellness_focus/sleep_debt.js";
+
+export * from "./data_pipelines/parsers.js";
+export * from "./data_pipelines/coercion.js";
+export * from "./data_pipelines/etl_runner.js";
+export * from "./data_pipelines/bloom_filter.js";
