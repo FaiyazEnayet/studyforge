@@ -6,6 +6,7 @@
   <a href="https://github.com/FaiyazEnayet/studyforge/actions/workflows/ci.yml"><img src="https://github.com/FaiyazEnayet/studyforge/actions/workflows/ci.yml/badge.svg?label=CI&labelColor=24292f" alt="CI"></a>
   <img src="https://img.shields.io/badge/license-MIT-4f6549?labelColor=24292f" alt="License: MIT">
   <img src="https://img.shields.io/badge/TypeScript-5.7-3776AB?labelColor=24292f" alt="TypeScript 5.7">
+  <img src="https://img.shields.io/badge/Python-29.9%25%20engine-3776AB?labelColor=24292f" alt="Python 29.9% engine">
   <img src="https://img.shields.io/badge/built%20with-TypeScript%20%2B%20planning-013243?labelColor=24292f" alt="Built with TypeScript + planning">
 </p>
 
@@ -66,6 +67,29 @@ npm test
 
 The iCalendar export writes the live sessions as a standard `.ics` file for Google Calendar, Apple Calendar, Outlook, or Thunderbird. Each day's sessions start at `--start-time` and run back to back with `--break-minutes` between them (5 by default). Times are floating local times, since the plan carries a date and a time of day rather than a timezone. Event identifiers are deterministic, so re-exporting an unchanged plan updates the same calendar events instead of duplicating them. CSV and Markdown export remain available with `--format csv` and `--format md`.
 
+Sample exported event (first session from `exams.yaml` via `python -m studyforge export --format ics --start-time 09:00`):
+
+```ics
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//StudyForge//Study Plan//EN
+CALSCALE:GREGORIAN
+METHOD:PUBLISH
+X-WR-CALNAME:StudyForge study plan
+BEGIN:VEVENT
+UID:5a100d426cd9467c86866eed9d7afbf9@studyforge
+DTSTAMP:20261230T192118Z
+DTSTART:20261230T090000
+DTEND:20261230T092500
+SUMMARY:Study: Brain anatomy (Psychology Midterm)
+DESCRIPTION:25 minute study session\, plan day 0. For: Psychology Midterm.
+CATEGORIES:StudyForge
+STATUS:CONFIRMED
+TRANSP:OPAQUE
+SEQUENCE:0
+END:VEVENT
+```
+
 ## Technical design
 
 StudyForge models recall with an exponential forgetting curve and increases stability when a review occurs. Fixed-length sessions are allocated using greedy marginal gain followed by local improvement. Daily capacity, rest days, exam deadlines and a spacing guardrail constrain the plan. The planner invariants (topic identity, schema version and migration, calculation semantics, backup) are recorded in docs/planner-invariants.md. Logged sessions are typed learning activities (learn, retrieval, worked-example, practice-problem, explain, feedback) with the observed correctness, item novelty, assistance, and feedback recorded. A failed retrieval never counts as learning, and a session with no recorded outcome stays unknown; acquisition, retrieval, and transfer (novel-item) performance are kept distinct.
@@ -90,7 +114,7 @@ The example calendar is a real engine output for its supplied weights and constr
 
 ## Code and data
 
-`memory.py` defines forgetting and review updates. `planner.py` handles allocation. `state.py` manages exam configuration and history. `icalendar.py` renders the live plan as an RFC 5545 calendar file. `activities.py` defines the typed learning activities and the ablation that compares the activity-aware update against the old update on held-out logged outcomes. `tools/make_dashboard.py` presents actual planner output. `planner/` contains the TypeScript schedule planner and STEM/CS suite.
+`memory.py` defines forgetting and review updates. `planner.py` handles allocation. `state.py` manages exam configuration and history. `icalendar.py` renders the live plan as an RFC 5545 calendar file. `activities.py` defines the typed learning activities and the ablation that compares the activity-aware update against the old update on held-out logged outcomes. `tools/make_dashboard.py` presents actual planner output. `planner/` contains the zero-runtime-dependency TypeScript schedule planner, diagnostics engine, iCalendar exporter/importer, SVG/HTML renderer, and CLI companion (`@studyforge/planner`, versioned independently at `1.0.0` in `planner/package.json` alongside root `studyforge` `1.2.0` in `pyproject.toml`).
 
 Dashboard topic data uses one entry per normalized topic ID, with `exam_days` listing every binding deadline and `exam_day` as the latest binding deadline. The fitting demo chart uses illustrative example points, not logged reviews, and its data carries that provenance.
 
