@@ -46,7 +46,7 @@ A transparent forgetting curve estimates recall at each exam. Greedy allocation 
 
 ## Updating this project
 
-Dashboard source language: **Python**. Generator: `tools/make_dashboard.py`. The local interactive output is `docs/dashboard.html`. Repository language mix: **TypeScript 70.11%** under `planner/` (430 `.ts` files) and **Python 29.89%**.
+Generator: `tools/make_dashboard.py`. The local interactive output is `docs/dashboard.html`.
 
 ## Run locally
 
@@ -113,7 +113,7 @@ The example calendar is a real engine output for its supplied weights and constr
 
 ## Code and data
 
-`memory.py` defines forgetting and review updates. `planner.py` handles allocation. `state.py` manages exam configuration and history. `icalendar.py` renders the live plan as an RFC 5545 calendar file. `activities.py` defines the typed learning activities and the ablation that compares the activity-aware update against the old update on held-out logged outcomes. `tools/make_dashboard.py` presents actual planner output. `planner/` contains the zero-runtime-dependency TypeScript schedule planner, diagnostics engine, iCalendar exporter/importer, SVG/HTML renderer, and CLI companion (`@studyforge/planner`, versioned independently at `1.0.0` in `planner/package.json` alongside root `studyforge` `1.2.0` in `pyproject.toml`).
+`memory.py` defines forgetting and review updates. `planner.py` handles allocation. `state.py` manages exam configuration and history. `icalendar.py` renders the live plan as an RFC 5545 calendar file. `activities.py` defines the typed learning activities and the ablation that compares the activity-aware update against the old update on held-out logged outcomes. `tools/make_dashboard.py` presents actual planner output. `planner/` contains the zero-runtime-dependency schedule planner, diagnostics engine, iCalendar exporter/importer, SVG/HTML renderer, and CLI companion (`@studyforge/planner`, versioned independently at `1.0.0` in `planner/package.json` alongside root `studyforge` `1.2.0` in `pyproject.toml`).
 
 Dashboard topic data uses one entry per normalized topic ID, with `exam_days` listing every binding deadline and `exam_day` as the latest binding deadline. The fitting demo chart uses illustrative example points, not logged reviews, and its data carries that provenance.
 
