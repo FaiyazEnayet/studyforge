@@ -5,8 +5,8 @@
 <p align="center">
   <a href="https://github.com/FaiyazEnayet/studyforge/actions/workflows/ci.yml"><img src="https://github.com/FaiyazEnayet/studyforge/actions/workflows/ci.yml/badge.svg?label=CI&labelColor=24292f" alt="CI"></a>
   <img src="https://img.shields.io/badge/license-MIT-4f6549?labelColor=24292f" alt="License: MIT">
-  <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?labelColor=24292f" alt="Python 3.10+">
-  <img src="https://img.shields.io/badge/built%20with-NumPy%20%2B%20planning-013243?labelColor=24292f" alt="Built with NumPy + planning">
+  <img src="https://img.shields.io/badge/TypeScript-3776AB?labelColor=24292f" alt="TypeScript">
+  <img src="https://img.shields.io/badge/built%20with-TypeScript%20%2B%20planning-013243?labelColor=24292f" alt="Built with TypeScript + planning">
 </p>
 
 <p align="center">
@@ -46,7 +46,7 @@ A transparent forgetting curve estimates recall at each exam. Greedy allocation 
 
 ## Updating this project
 
-Dashboard source language: **Python**. Generator: `tools/make_dashboard.py`. The local interactive output is `docs/dashboard.html`.
+Dashboard source language: **Python**. Generator: `tools/make_dashboard.py`. The local interactive output is `docs/dashboard.html`. Repository language mix: **TypeScript 70.11%** under `planner/` (430 `.ts` files) and **Python 29.89%**.
 
 ## Run locally
 
@@ -58,6 +58,10 @@ python -m pytest tests -q
 python -m studyforge plan --exams exams.yaml
 python -m studyforge export --format ics --out study-plan.ics --start-time 09:00
 python tools/make_dashboard.py
+cd planner
+npm ci
+npm run typecheck
+npm test
 ```
 
 The iCalendar export writes the live sessions as a standard `.ics` file for Google Calendar, Apple Calendar, Outlook, or Thunderbird. Each day's sessions start at `--start-time` and run back to back with `--break-minutes` between them (5 by default). Times are floating local times, since the plan carries a date and a time of day rather than a timezone. Event identifiers are deterministic, so re-exporting an unchanged plan updates the same calendar events instead of duplicating them. CSV and Markdown export remain available with `--format csv` and `--format md`.
@@ -86,7 +90,7 @@ The example calendar is a real engine output for its supplied weights and constr
 
 ## Code and data
 
-`memory.py` defines forgetting and review updates. `planner.py` handles allocation. `state.py` manages exam configuration and history. `icalendar.py` renders the live plan as an RFC 5545 calendar file. `activities.py` defines the typed learning activities and the ablation that compares the activity-aware update against the old update on held-out logged outcomes. `tools/make_dashboard.py` presents actual planner output.
+`memory.py` defines forgetting and review updates. `planner.py` handles allocation. `state.py` manages exam configuration and history. `icalendar.py` renders the live plan as an RFC 5545 calendar file. `activities.py` defines the typed learning activities and the ablation that compares the activity-aware update against the old update on held-out logged outcomes. `tools/make_dashboard.py` presents actual planner output. `planner/` contains the TypeScript schedule planner and STEM/CS suite.
 
 Dashboard topic data uses one entry per normalized topic ID, with `exam_days` listing every binding deadline and `exam_day` as the latest binding deadline. The fitting demo chart uses illustrative example points, not logged reviews, and its data carries that provenance.
 
