@@ -474,3 +474,35 @@ export * from "./game_ai_edu/mdp_rl.js";
 
 export * from "./study_dashboard_v2/workspace_html.js";
 export * from "./study_dashboard_v2/binder_export.js";
+
+export * from "./systems_edu/virtual_mem.js";
+export * from "./systems_edu/filesystem_sim.js";
+export * from "./systems_edu/linker_sim.js";
+
+export * from "./database_recovery_edu/aries_wal.js";
+export * from "./database_recovery_edu/lsm_tree.js";
+export * from "./database_recovery_edu/dist_txn.js";
+
+export * from "./network_protocols_edu/dns_sim.js";
+export * from "./network_protocols_edu/tls_state.js";
+export * from "./network_protocols_edu/http2_mux.js";
+
+export * from "./compiler_backend_edu/vm_gc.js";
+export * from "./compiler_backend_edu/peephole.js";
+export * from "./compiler_backend_edu/type_infer.js";
+
+export * from "./dsp_audio_edu/biquad_eq.js";
+export * from "./dsp_audio_edu/synth_pitch.js";
+export * from "./dsp_audio_edu/mfcc_stft.js";
+
+export * from "./geometry_3d_edu/half_edge.js";
+export * from "./geometry_3d_edu/collision_gjk.js";
+export * from "./geometry_3d_edu/delaunay.js";
+
+export * from "./prob_ml_edu/gmm_em.js";
+export * from "./prob_ml_edu/svm_smo.js";
+export * from "./prob_ml_edu/bandits_edu.js";
+
+export * from "./visualization_adv/graph_layouts.js";
+export * from "./visualization_adv/hierarchy_charts.js";
+export * from "./visualization_adv/timeline_export.js";
