@@ -376,3 +376,20 @@ export * from "./logic_sat/dpll_proof.js";
 
 export * from "./crypto_edu/modern_crypto.js";
 export * from "./crypto_edu/classical_ciphers.js";
+
+export * from "./distributed_edu/raft_paxos.js";
+export * from "./distributed_edu/ring_clocks.js";
+
+export * from "./ml_edu/classifiers.js";
+export * from "./ml_edu/clustering_eval.js";
+
+export * from "./graphics_edu/transforms_raster.js";
+export * from "./graphics_edu/curves_ray.js";
+
+export * from "./signals_edu/fft_filters.js";
+
+export * from "./control_edu/control_systems.js";
+
+export * from "./numerical_methods/ode_quad.js";
+
+export * from "./discrete_math/combinatorics_nt.js";
