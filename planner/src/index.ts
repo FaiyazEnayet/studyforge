@@ -302,3 +302,31 @@ export * from "./data_pipelines/parsers.js";
 export * from "./data_pipelines/coercion.js";
 export * from "./data_pipelines/etl_runner.js";
 export * from "./data_pipelines/bloom_filter.js";
+
+export * from "./math_symbolic/expr.js";
+export * from "./math_symbolic/polynomial.js";
+export * from "./math_symbolic/units.js";
+
+export * from "./spatial_study/routing.js";
+export * from "./spatial_study/study_spots.js";
+export * from "./spatial_study/transit.js";
+
+export * from "./project_mgmt/kanban.js";
+export * from "./project_mgmt/raci.js";
+export * from "./project_mgmt/retro.js";
+export * from "./project_mgmt/velocity.js";
+
+export * from "./writing_coach/readability.js";
+export * from "./writing_coach/style_audit.js";
+export * from "./writing_coach/coherence_and_pacing.js";
+
+export * from "./career_prep/resume_analyzer.js";
+export * from "./career_prep/pipeline.js";
+export * from "./career_prep/star_and_offers.js";
+
+export * from "./audio_notes/subtitles.js";
+export * from "./audio_notes/transcript.js";
+
+export * from "./whiteboard/scene_graph.js";
+export * from "./whiteboard/layout_and_svg.js";
+export * from "./whiteboard/commands.js";
