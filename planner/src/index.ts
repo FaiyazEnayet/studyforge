@@ -41,6 +41,27 @@ export * from "./focus/estimator.js";
 export * from "./focus/energy.js";
 export * from "./focus/pacing.js";
 
+export * from "./srs/types.js";
+export * from "./srs/fsrs.js";
+export * from "./srs/sm2.js";
+export * from "./srs/leitner.js";
+export * from "./srs/deck.js";
+export * from "./srs/forecast.js";
+export * from "./srs/analytics.js";
+
+export * from "./io/csv.js";
+export * from "./io/json_codec.js";
+export * from "./io/markdown.js";
+export * from "./io/anki.js";
+export * from "./io/agenda.js";
+export * from "./io/schema.js";
+
+export * from "./api/protocol.js";
+export * from "./api/validators.js";
+export * from "./api/router.js";
+export * from "./api/mock_server.js";
+export * from "./api/client.js";
+
 export * from "./presets/index.js";
 export * from "./presets/studyforge_default.js";
 export * from "./presets/finals_crunch.js";
@@ -62,6 +83,11 @@ export * from "./ui/drag_drop.js";
 export * from "./ui/filters.js";
 export * from "./ui/components.js";
 export * from "./ui/app.js";
+export * from "./ui/shortcuts.js";
+export * from "./ui/accessibility.js";
+export * from "./ui/persistence.js";
+export * from "./ui/command_palette.js";
+export * from "./ui/demo_views.js";
 
 export * from "./cli/args.js";
 export * from "./cli/format.js";
