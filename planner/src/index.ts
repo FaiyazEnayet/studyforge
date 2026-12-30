@@ -230,3 +230,40 @@ export * from "./cli_adv/profiles.js";
 export * from "./validation/json_schema.js";
 export * from "./validation/invariants.js";
 export * from "./validation/fuzz_migration.js";
+
+export * from "./ai_study/similarity.js";
+export * from "./ai_study/difficulty.js";
+export * from "./ai_study/outliner.js";
+export * from "./ai_study/distractors.js";
+export * from "./ai_study/prompts.js";
+
+export * from "./accessibility/wcag_audit.js";
+export * from "./accessibility/typography.js";
+export * from "./accessibility/roving_tabindex.js";
+export * from "./accessibility/live_region.js";
+export * from "./accessibility/motion.js";
+
+export * from "./offline_db/kv_store.js";
+export * from "./offline_db/indexes.js";
+export * from "./offline_db/query_planner.js";
+export * from "./offline_db/mvcc.js";
+
+export * from "./notifications/quiet_hours.js";
+export * from "./notifications/digest.js";
+export * from "./notifications/router.js";
+export * from "./notifications/escalation.js";
+
+export * from "./billing_time/ledger.js";
+export * from "./billing_time/budgets.js";
+export * from "./billing_time/rounding.js";
+export * from "./billing_time/exporters.js";
+
+export * from "./graph_adv/mst.js";
+export * from "./graph_adv/max_flow.js";
+export * from "./graph_adv/communities.js";
+export * from "./graph_adv/pagerank.js";
+
+export * from "./stats_adv/nonparametric.js";
+export * from "./stats_adv/chi_squared.js";
+export * from "./stats_adv/multiple_testing.js";
+export * from "./stats_adv/resampling.js";
