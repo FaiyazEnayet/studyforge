@@ -195,3 +195,38 @@ export * from "./notebooks/notes.js";
 export * from "./simulation/queue.js";
 
 export * from "./visualization/charts.js";
+
+export * from "./peer_learning/calibration.js";
+export * from "./peer_learning/matching.js";
+export * from "./peer_learning/ledger.js";
+export * from "./peer_learning/group_dynamics.js";
+
+export * from "./flashcards_adv/timing.js";
+export * from "./flashcards_adv/occlusion.js";
+export * from "./flashcards_adv/cloze.js";
+export * from "./flashcards_adv/health_hlr.js";
+export * from "./flashcards_adv/interleaving.js";
+
+export * from "./calendar_sync/diff_sync.js";
+export * from "./calendar_sync/alarms.js";
+export * from "./calendar_sync/tz_offsets.js";
+export * from "./calendar_sync/conflict_resolver.js";
+export * from "./calendar_sync/ical_sanitizer.js";
+
+export * from "./exams/error_taxonomy.js";
+export * from "./exams/curve_fitter.js";
+export * from "./exams/exam_day.js";
+export * from "./exams/formula_sheet.js";
+export * from "./exams/rubric_generator.js";
+
+export * from "./gamification/progression.js";
+export * from "./gamification/quests.js";
+export * from "./gamification/cohorts.js";
+
+export * from "./cli_adv/tui.js";
+export * from "./cli_adv/completions.js";
+export * from "./cli_adv/profiles.js";
+
+export * from "./validation/json_schema.js";
+export * from "./validation/invariants.js";
+export * from "./validation/fuzz_migration.js";
