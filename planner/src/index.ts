@@ -401,3 +401,26 @@ export * from "./finance_quant/derivatives_portfolio.js";
 export * from "./nlp_edu/token_lm.js";
 export * from "./probability_stochastic/markov_queues.js";
 export * from "./geometry_comp/computational_geom.js";
+
+export * from "./graph_theory_edu/structural.js";
+export * from "./graph_theory_edu/connectivity_flow.js";
+export * from "./graph_theory_edu/paths_trees.js";
+
+export * from "./stats_regression_edu/ols_diagnostics.js";
+export * from "./stats_regression_edu/regularized_glm.js";
+export * from "./stats_regression_edu/anova_tests.js";
+
+export * from "./physics_em_optics/electrostatics.js";
+export * from "./physics_em_optics/magnetism_ac.js";
+export * from "./physics_em_optics/optics.js";
+
+export * from "./comp_arch_edu/pipeline.js";
+export * from "./comp_arch_edu/cache_sim.js";
+export * from "./comp_arch_edu/risc_cpu.js";
+
+export * from "./data_structures_edu/balanced_trees.js";
+export * from "./data_structures_edu/range_queries.js";
+export * from "./data_structures_edu/sketches.js";
+
+export * from "./ui_widgets_pro/calendar_views.js";
+export * from "./ui_widgets_pro/report_composer.js";
