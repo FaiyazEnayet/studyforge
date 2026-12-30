@@ -154,3 +154,26 @@ export * from "./export/latex.js";
 export * from "./export/worksheet.js";
 export * from "./export/bibliography.js";
 export * from "./export/vault.js";
+
+export * from "./math/linalg.js";
+export * from "./math/optimize.js";
+export * from "./math/distributions.js";
+export * from "./math/timeseries.js";
+
+export * from "./search/bm25.js";
+export * from "./search/fuzzy.js";
+export * from "./search/trie.js";
+export * from "./search/facets.js";
+
+export * from "./storage/wal.js";
+export * from "./storage/cache.js";
+export * from "./storage/migrations.js";
+
+export * from "./workflow/engine.js";
+export * from "./workflow/sla.js";
+
+export * from "./i18n/catalog.js";
+
+export * from "./diagnostics_pro/anomalies.js";
+
+export * from "./reports/executive.js";
