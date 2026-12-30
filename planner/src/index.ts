@@ -447,3 +447,30 @@ export * from "./probability_adv_edu/hmm.js";
 
 export * from "./study_analytics_pro/survival_cohort.js";
 export * from "./study_analytics_pro/policy_report.js";
+
+export * from "./parallel_edu/dag_scheduler.js";
+export * from "./parallel_edu/sync_primitives.js";
+export * from "./parallel_edu/parallel_algos.js";
+
+export * from "./formal_methods_edu/model_checker.js";
+export * from "./formal_methods_edu/hoare_wp.js";
+export * from "./formal_methods_edu/petri_net.js";
+
+export * from "./rendering_edu/sdf_2d.js";
+export * from "./rendering_edu/rasterizer_3d.js";
+export * from "./rendering_edu/path_tracer.js";
+
+export * from "./compression_edu/entropy_coders.js";
+export * from "./compression_edu/lz_family.js";
+export * from "./compression_edu/bwt_pipeline.js";
+
+export * from "./optimization_lp_edu/simplex_dual.js";
+export * from "./optimization_lp_edu/branch_bound.js";
+export * from "./optimization_lp_edu/interior_point.js";
+
+export * from "./game_ai_edu/minimax_ab.js";
+export * from "./game_ai_edu/mcts_edu.js";
+export * from "./game_ai_edu/mdp_rl.js";
+
+export * from "./study_dashboard_v2/workspace_html.js";
+export * from "./study_dashboard_v2/binder_export.js";
