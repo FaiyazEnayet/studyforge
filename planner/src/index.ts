@@ -424,3 +424,26 @@ export * from "./data_structures_edu/sketches.js";
 
 export * from "./ui_widgets_pro/calendar_views.js";
 export * from "./ui_widgets_pro/report_composer.js";
+
+export * from "./compiler_opt_edu/cfg_dom.js";
+export * from "./compiler_opt_edu/ssa.js";
+export * from "./compiler_opt_edu/regalloc.js";
+
+export * from "./db_internals_edu/buffer_pool.js";
+export * from "./db_internals_edu/concurrency.js";
+export * from "./db_internals_edu/query_opt.js";
+
+export * from "./strings_edu/matching.js";
+export * from "./strings_edu/suffix_bwt.js";
+export * from "./strings_edu/aho_align.js";
+
+export * from "./linalg_adv_edu/svd_eigen.js";
+export * from "./linalg_adv_edu/sparse_cg.js";
+export * from "./linalg_adv_edu/fft_poly.js";
+
+export * from "./probability_adv_edu/bayes_net.js";
+export * from "./probability_adv_edu/gaussian_proc.js";
+export * from "./probability_adv_edu/hmm.js";
+
+export * from "./study_analytics_pro/survival_cohort.js";
+export * from "./study_analytics_pro/policy_report.js";
