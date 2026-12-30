@@ -133,3 +133,24 @@ export * from "./templates/builder.js";
 export * from "./collab/offline_queue.js";
 export * from "./collab/group_planner.js";
 export * from "./collab/ws_adapter.js";
+
+export * from "./optimization/pareto.js";
+export * from "./optimization/annealing.js";
+export * from "./optimization/interval_dp.js";
+
+export * from "./assessment/irt.js";
+export * from "./assessment/cat.js";
+export * from "./assessment/rubric.js";
+
+export * from "./habits/streaks.js";
+export * from "./habits/strength.js";
+export * from "./habits/retrospective.js";
+
+export * from "./plugins/registry.js";
+export * from "./plugins/rules.js";
+export * from "./plugins/event_bus.js";
+
+export * from "./export/latex.js";
+export * from "./export/worksheet.js";
+export * from "./export/bibliography.js";
+export * from "./export/vault.js";
