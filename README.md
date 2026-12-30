@@ -5,7 +5,7 @@
 <p align="center">
   <a href="https://github.com/FaiyazEnayet/studyforge/actions/workflows/ci.yml"><img src="https://github.com/FaiyazEnayet/studyforge/actions/workflows/ci.yml/badge.svg?label=CI&labelColor=24292f" alt="CI"></a>
   <img src="https://img.shields.io/badge/license-MIT-4f6549?labelColor=24292f" alt="License: MIT">
-  <img src="https://img.shields.io/badge/TypeScript-3776AB?labelColor=24292f" alt="TypeScript">
+  <img src="https://img.shields.io/badge/TypeScript-5.7-3776AB?labelColor=24292f" alt="TypeScript 5.7">
   <img src="https://img.shields.io/badge/built%20with-TypeScript%20%2B%20planning-013243?labelColor=24292f" alt="Built with TypeScript + planning">
 </p>
 
