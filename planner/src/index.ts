@@ -356,3 +356,23 @@ export * from "./automata/cfg_cyk.js";
 
 export * from "./music_theory/pitch_scales.js";
 export * from "./music_theory/rhythm_quiz.js";
+
+export * from "./os_edu/cpu_scheduling.js";
+export * from "./os_edu/memory_deadlock.js";
+
+export * from "./networking_edu/subnet_routing.js";
+export * from "./networking_edu/tcp_error.js";
+
+export * from "./compilers_edu/frontend.js";
+export * from "./compilers_edu/ir_opt.js";
+
+export * from "./bioinformatics/alignment.js";
+export * from "./bioinformatics/sequences.js";
+
+export * from "./economics_edu/micro_macro.js";
+
+export * from "./logic_sat/propositional.js";
+export * from "./logic_sat/dpll_proof.js";
+
+export * from "./crypto_edu/modern_crypto.js";
+export * from "./crypto_edu/classical_ciphers.js";
