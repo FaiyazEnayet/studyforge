@@ -6,6 +6,7 @@
   <a href="https://github.com/FaiyazEnayet/studyforge/actions/workflows/ci.yml"><img src="https://github.com/FaiyazEnayet/studyforge/actions/workflows/ci.yml/badge.svg?label=CI&labelColor=24292f" alt="CI"></a>
   <img src="https://img.shields.io/badge/license-MIT-4f6549?labelColor=24292f" alt="License: MIT">
   <img src="https://img.shields.io/badge/TypeScript-5.7-3776AB?labelColor=24292f" alt="TypeScript 5.7">
+  <img src="https://img.shields.io/badge/Python-29.9%25%20engine-3776AB?labelColor=24292f" alt="Python 29.9% engine">
   <img src="https://img.shields.io/badge/built%20with-TypeScript%20%2B%20planning-013243?labelColor=24292f" alt="Built with TypeScript + planning">
 </p>
 
@@ -46,7 +47,7 @@ A transparent forgetting curve estimates recall at each exam. Greedy allocation 
 
 ## Updating this project
 
-Dashboard source language: **Python**. Generator: `tools/make_dashboard.py`. The local interactive output is `docs/dashboard.html`. Repository language mix: **TypeScript 70.11%** under `planner/` (430 `.ts` files) and **Python 29.89%**.
+Dashboard source language: **Python**. Generator: `tools/make_dashboard.py`. The local interactive output is `docs/dashboard.html`. Repository language mix: **TypeScript 70.11%** under `planner/` (430 `.ts` files) and **Python 29.89%**. The `@studyforge/planner` subpackage under `planner/` is versioned independently (`1.0.0` in `planner/package.json`) and covers a zero-runtime-dependency TypeScript interactive schedule planner, diagnostics engine, iCalendar exporter/importer, SVG/HTML renderer, and CLI companion.
 
 ## Run locally
 
