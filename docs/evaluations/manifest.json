@@ -33,7 +33,7 @@
     {
       "bytes": 645,
       "path": "pyproject.toml",
-      "sha256": "8c9b6799c501a84658cc5ddcbee60736df40c494af0101350d94acbec22de107"
+      "sha256": "299fbad395265b5e113603c1450c250a9735a2ee82ef3526b18fa4e7073f3be9"
     }
   ],
   "command": "python benchmarks/evidence_pack.py --check",
@@ -68,7 +68,7 @@
     "hlr/1.0"
   ],
   "note": "the manifest does not hash itself; every other artifact of the pack is pinned above, so changed data is detected by path",
-  "package_version": "1.2.0",
+  "package_version": "1.3.0",
   "python_version": "3.12.3",
   "random_seed_policy": "offline simulations only: the chronological fixture draws binary outcomes with random.Random(15), once, in topic order alpha, beta, gamma; solvers, the oracle and the metrics are deterministic and use no random seed; no seed was selected on results",
   "release_action": "none",

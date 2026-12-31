@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+
+## v1.3.0 - 2026-12-30
 ### Added
 - iCalendar export: `export --format ics` writes the live plan as a standard `.ics` file that Google Calendar, Apple Calendar, Outlook, and Thunderbird import directly. Each day's sessions start at `--start-time` (09:00 by default) and run back to back with `--break-minutes` between them (5 by default), using floating local times because the plan carries a date and a time of day rather than a timezone. A day whose block would run past midnight is refused instead of wrapped, a session ending exactly at midnight ends at 00:00 on the next date, text is escaped and lines are folded to the RFC 5545 75-octet limit without splitting a UTF-8 character, and event UIDs are deterministic hashes of the session identity, so re-exporting an unchanged plan updates the same calendar events instead of duplicating them. Ten new tests in `tests/test_icalendar_export.py` pin the scheduling, escaping, folding, midnight, refusal, and CLI paths.
 ### Fixed
