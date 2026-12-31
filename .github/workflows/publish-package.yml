@@ -72,4 +72,4 @@ jobs:
       - name: Publish npm package to GitHub Packages
         env:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: npm publishname: Publish Package
+        run: npm publish
