@@ -68,7 +68,7 @@
     "hlr/1.0"
   ],
   "note": "the manifest does not hash itself; every other artifact of the pack is pinned above, so changed data is detected by path",
-  "package_version": "1.2.0",
+  "package_version": "1.3.0",
   "python_version": "3.12.3",
   "random_seed_policy": "offline simulations only: the chronological fixture draws binary outcomes with random.Random(15), once, in topic order alpha, beta, gamma; solvers, the oracle and the metrics are deterministic and use no random seed; no seed was selected on results",
   "release_action": "none",
