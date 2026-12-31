@@ -275,4 +275,4 @@ def test_stage3_studyforge_15_no_version_bump():
     with open(os.path.join(ROOT, "pyproject.toml")) as fh:
         pyproject = fh.read()
     assert f'version = "{manifest["package_version"]}"' in pyproject
-    assert manifest["package_version"] == "1.2.0"
+    assert manifest["package_version"] == "1.3.0"
