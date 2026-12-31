@@ -18,6 +18,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Node.js 20
         uses: actions/setup-node@v4
@@ -38,11 +40,13 @@ jobs:
       - name: Determine package version
         id: version
         run: |
+          VERSION=""
           if [ "${{ github.event_name }}" = "release" ]; then
             VERSION="${GITHUB_REF_NAME#v}"
           else
-            VERSION="$(git describe --tags --abbrev=0 2>/dev/null | sed 's/^v//' || echo '1.2.0')"
+            VERSION="$(git describe --tags --abbrev=0 2>/dev/null | sed 's/^v//' || true)"
           fi
+          [ -z "$VERSION" ] && VERSION="1.3.0"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
       - name: Prepare package metadata for GitHub Packages
@@ -55,7 +59,7 @@ jobs:
           node -e '
             const fs = require("fs");
             const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
-            pkg.name = "@faiyazenayet/planner";
+            pkg.name = "@faiyazenayet/studyforge";
             pkg.version = process.env.PKG_VERSION;
             pkg.repository = {
               type: "git",
