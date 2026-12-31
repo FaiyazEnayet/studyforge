@@ -37,5 +37,15 @@ jobs:
         run: npm ci
       - name: Typecheck
         run: npm run typecheck
+      - name: Check version parity with pyproject.toml
+        working-directory: .
+        run: |
+          python3 -c '
+          import json, tomllib
+          py_v = tomllib.load(open("pyproject.toml", "rb"))["project"]["version"]
+          ts_v = json.load(open("planner/package.json", encoding="utf-8"))["version"]
+          assert py_v == ts_v, f"Version mismatch: pyproject.toml={py_v} vs planner/package.json={ts_v}"
+          print(f"OK: version parity {py_v}")
+          '
       - name: Run tests
         run: npm test
