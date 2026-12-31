@@ -113,61 +113,20 @@ The example calendar is a real engine output for its supplied weights and constr
 
 ## Code and data
 
-`memory.py` defines forgetting and review updates. `planner.py` handles allocation. `state.py` manages exam configuration and history. `icalendar.py` renders the live plan as an RFC 5545 calendar file. `activities.py` defines the typed learning activities and the ablation that compares the activity-aware update against the old update on held-out logged outcomes. `tools/make_dashboard.py` presents actual planner output. `planner/` ships the standalone `@faiyazenayet/studyforge` schedule planner package, diagnostics engine, calendar exporter/importer, report renderer, and command-line interface (alongside root `studyforge` `1.3.0` in `pyproject.toml`).
+`memory.py` defines forgetting and review updates. `planner.py` handles allocation. `state.py` manages exam configuration and history. `icalendar.py` renders the live plan as an RFC 5545 calendar file. `activities.py` defines the typed learning activities and the ablation that compares the activity-aware update against the old update on held-out logged outcomes. `tools/make_dashboard.py` presents actual planner output. `planner/` contains the standalone `@faiyazenayet/studyforge` schedule planner package, diagnostics engine, calendar exporter/importer, report renderer, and CLI (alongside root `studyforge` `1.3.0` in `pyproject.toml`).
 
 Dashboard topic data uses one entry per normalized topic ID, with `exam_days` listing every binding deadline and `exam_day` as the latest binding deadline. The fitting demo chart uses illustrative example points, not logged reviews, and its data carries that provenance.
 
 
-## Package guide
+## Package
 
-`@faiyazenayet/studyforge` is a zero-runtime-dependency schedule planner, diagnostics engine, calendar exporter/importer, and report renderer. It turns exam deadlines, topic weights, and daily study caps into feasible calendars, audits existing schedules for fatigue or deadline risk, and exports standard `.ics`, SVG, HTML, JSON, CSV, or table outputs from the command line or as an importable library.
-
-### Install from GitHub Packages
-
-Configure the `@faiyazenayet` scope to resolve through GitHub Packages in your `.npmrc`, then install the package:
-
-```ini
-@faiyazenayet:registry=https://npm.pkg.github.com
-```
+`@faiyazenayet/studyforge` packages the zero-runtime-dependency schedule planner, diagnostics engine, calendar exporter/importer, and report renderer for command-line and library use. Configure `@faiyazenayet:registry=https://npm.pkg.github.com` in `.npmrc` and install with:
 
 ```sh
 npm install @faiyazenayet/studyforge
 ```
 
-### Core CLI commands
-
-Run `studyforge-planner help` (or `node planner/dist/src/cli/main.js help` from a source checkout) to list every command and option:
-
-```sh
-# Inspect built-in scenarios
-studyforge-planner preset list
-studyforge-planner preset finals-crunch --format json
-
-# Generate an optimized schedule from a preset or custom YAML file
-studyforge-planner plan --preset studyforge-default --days 21 --budget 120
-studyforge-planner plan --yaml exams.yaml --format json --out plan.json
-
-# Audit, compare, and estimate effort
-studyforge-planner diagnose --in plan.json
-studyforge-planner diff plan-a.json plan-b.json
-studyforge-planner estimate --preset stem-semester
-
-# Export to calendar, HTML, or SVG
-studyforge-planner export-ics --preset studyforge-default --day0 2026-10-01 --out plan.ics
-studyforge-planner import-ics --in plan.ics --format json
-studyforge-planner render-html --preset finals-crunch --theme light --out report.html
-studyforge-planner render-svg --preset studyforge-default --out calendar.svg
-```
-
-| Option | Values | Purpose |
-| :--- | :--- | :--- |
-| `--preset <id>` | `studyforge-default`, `finals-crunch`, `stem-semester`, `language-sprint` | Choose a built-in exam scenario |
-| `--yaml <path>` | Path to `exams.yaml` | Load a custom exam and topic configuration |
-| `--in <path>` | JSON or `.ics` file path | Provide input for `diagnose` or `import-ics` |
-| `--out <path>` | File path (defaults to stdout) | Write generated output directly to disk |
-| `--format <fmt>` | `table`, `json`, `csv` | Select structured or terminal output format |
-| `--theme <id>` | `light`, `dark`, `paper`, `high_contrast` | Pick a visual theme for rendered reports |
-| `--day0 <YYYY-MM-DD>` | ISO calendar date | Anchor plan day 0 to a real calendar date |
+See the full [package guide](planner/README.md) for commands, flags, built-in presets, and output formats.
 
 ## Limitations
 
