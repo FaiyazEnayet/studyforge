@@ -120,13 +120,20 @@ Dashboard topic data uses one entry per normalized topic ID, with `exam_days` li
 
 ## Package
 
-`@faiyazenayet/studyforge` packages the zero-runtime-dependency schedule planner, diagnostics engine, calendar exporter/importer, and report renderer for command-line and library use. Configure `@faiyazenayet:registry=https://npm.pkg.github.com` in `.npmrc` and install with:
+Use `@faiyazenayet/studyforge` as a standalone command-line tool or library to generate optimized study schedules, audit plans for fatigue or deadline risk, and export standard `.ics`, SVG, HTML, JSON, CSV, or table outputs with zero runtime dependencies.
+
+Configure GitHub Packages in `.npmrc` and install:
+
+```ini
+@faiyazenayet:registry=https://npm.pkg.github.com
+//npm.pkg.github.com/:_authToken=${GITHUB_TOKEN}
+```
 
 ```sh
 npm install @faiyazenayet/studyforge
 ```
 
-See the full [package guide](planner/README.md) for commands, flags, built-in presets, and output formats.
+Read the full [package manual](planner/README.md) for quick-start steps, CLI workflows, built-in presets, flags, and output formats.
 
 ## Limitations
 
