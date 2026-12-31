@@ -113,10 +113,27 @@ The example calendar is a real engine output for its supplied weights and constr
 
 ## Code and data
 
-`memory.py` defines forgetting and review updates. `planner.py` handles allocation. `state.py` manages exam configuration and history. `icalendar.py` renders the live plan as an RFC 5545 calendar file. `activities.py` defines the typed learning activities and the ablation that compares the activity-aware update against the old update on held-out logged outcomes. `tools/make_dashboard.py` presents actual planner output. `planner/` contains the zero-runtime-dependency schedule planner, diagnostics engine, iCalendar exporter/importer, SVG/HTML renderer, and CLI companion (`@studyforge/planner`, versioned independently at `1.0.0` in `planner/package.json` alongside root `studyforge` `1.2.0` in `pyproject.toml`).
+`memory.py` defines forgetting and review updates. `planner.py` handles allocation. `state.py` manages exam configuration and history. `icalendar.py` renders the live plan as an RFC 5545 calendar file. `activities.py` defines the typed learning activities and the ablation that compares the activity-aware update against the old update on held-out logged outcomes. `tools/make_dashboard.py` presents actual planner output. `planner/` contains the standalone `@faiyazenayet/studyforge` schedule planner package, diagnostics engine, calendar exporter/importer, report renderer, and CLI (alongside root `studyforge` `1.3.0` in `pyproject.toml`).
 
 Dashboard topic data uses one entry per normalized topic ID, with `exam_days` listing every binding deadline and `exam_day` as the latest binding deadline. The fitting demo chart uses illustrative example points, not logged reviews, and its data carries that provenance.
 
+
+## Package
+
+Use `@faiyazenayet/studyforge` as a standalone command-line tool or library to generate optimized study schedules, audit plans for fatigue or deadline risk, and export standard `.ics`, SVG, HTML, JSON, CSV, or table outputs with zero runtime dependencies.
+
+Configure GitHub Packages in `.npmrc` and install:
+
+```ini
+@faiyazenayet:registry=https://npm.pkg.github.com
+//npm.pkg.github.com/:_authToken=${GITHUB_TOKEN}
+```
+
+```sh
+npm install @faiyazenayet/studyforge
+```
+
+Read the full [package manual](planner/README.md) for quick-start steps, CLI workflows, built-in presets, flags, and output formats.
 
 ## Limitations
 
